@@ -1,0 +1,17 @@
+export const CATEGORIES = ["computers", "phones", "batteries", "displays", "household", "networking", "peripherals", "other"] as const;
+export const CATEGORY_NAMES:Record<typeof CATEGORIES[number],string>={computers:"Computers & laptops",phones:"Phones & tablets",batteries:"Batteries",displays:"TVs & displays",household:"Household electronics",networking:"Networking equipment",peripherals:"Peripherals & accessories",other:"Other electronics"};
+export type WasteCategory={id:string;name:string;enabled:boolean};
+export type ManagedArticle=import("../content/articles.ts").Article&{published:boolean};
+export const CONDITIONS = ["working", "repairable", "broken", "unknown"] as const;
+export const STATUSES = ["submitted", "assigned", "collected", "processing", "completed", "cancelled"] as const;
+export type Role = "consumer" | "collector" | "recycler" | "admin";
+export type Status = typeof STATUSES[number];
+export type User = { id:string; email:string; name:string; phone:string; district:string; role:Role; createdAt:string };
+export type Submission = { id:string; userId:string; title:string; category:string; condition:string; quantity:number; estimatedWeightKg:number; description:string; method:"pickup"|"dropoff"; district:string; address:string; centerId:string|null; status:Status; createdAt:string; updatedAt:string; ownerName?:string; imageCount?:number; images?:{id:string;url:string}[] };
+export type Center = { id:string; ownerId:string; name:string; kind:"collection"|"recycling"; district:string; address:string; phone:string; email:string; hours:string; categories:string[]; capacityKg:number; status:"pending"|"approved"|"rejected"; createdAt:string };
+export type Assignment = { id:string; submissionId:string; centerId:string; stage:"collection"|"recycling"; status:"pending"|"accepted"|"rejected"|"completed"; note:string; createdAt:string; title?:string; category?:string; quantity?:number; district?:string; address?:string; submissionStatus?:Status; centerName?:string; estimatedWeightKg?:number };
+export type Notification = { id:string; title:string; message:string; submissionId:string|null; readAt:string|null; createdAt:string };
+export type ProcessingRecord = { id:string; submissionId:string; assignmentId:string; measuredWeightKg:number; reusedUnits:number; refurbishedUnits:number; reusedKg:number; refurbishedKg:number; recycledKg:number; disposedKg:number; note:string; createdAt:string };
+export type Dashboard = { metrics:{submitted:number;active:number;collected:number;completed:number;collectedKg:number;processedKg:number;reused:number;refurbished:number;recycledKg:number;disposedKg:number;completionRate:number}; monthly:{month:string;submitted:number;collected:number;processedKg:number}[]; categories:{category:string;count:number}[]; outcomes:{outcome:string;weightKg:number}[]; recentSubmissions:Submission[] };
+export type PageResult<T> = {items:T[];total:number;page:number;limit:number};
+export type AdminData = {users:User[];centers:Center[];submissions:Submission[];audit:{id:string;actorId:string;action:string;entityType:string;entityId:string;detail:string;createdAt:string}[];counts:{users:number;pendingCenters:number;submissions:number}};

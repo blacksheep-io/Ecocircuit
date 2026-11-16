@@ -1,0 +1,39 @@
+/* New appearance control only. Existing light styles and layout stay intact. */
+.theme-control {position:relative;display:inline-flex;flex-shrink:0;text-transform:none;letter-spacing:normal;}
+.theme-toggle {display:inline-flex;align-items:center;justify-content:center;gap:3px;width:36px;height:32px;padding:0;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--forest);}
+.theme-toggle:hover,.theme-toggle[aria-expanded="true"] {background:var(--soft-green);border-color:var(--line);}
+.theme-toggle:focus-visible,.theme-menu button:focus-visible {outline:2px solid var(--ring);outline-offset:3px;}
+.theme-moon {display:none;}
+html[data-theme="dark"] .theme-sun {display:none;}
+html[data-theme="dark"] .theme-moon {display:block;}
+.theme-control-label {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}
+.theme-menu {position:absolute;inset-inline-end:0;inset-block-start:calc(100% + 8px);z-index:220;width:190px;padding:8px;border:1px solid var(--border);border-radius:10px;background:var(--popover);color:var(--foreground);box-shadow:0 12px 32px color-mix(in srgb,var(--forest-deep) 14%,transparent);text-align:left;}
+.theme-menu-title {display:block;padding:7px 9px;font-size:9px;line-height:1.6;letter-spacing:.13em;color:var(--muted-foreground);font-weight:600;}
+.theme-menu button {display:flex;align-items:center;gap:10px;width:100%;min-height:40px;padding:8px 10px;border:0;border-radius:6px;background:transparent;color:var(--foreground);font-size:12px;line-height:1.5;text-align:left;}
+.theme-menu button span {flex:1;}
+.theme-menu button:hover,.theme-menu button[aria-checked="true"] {background:var(--accent);color:var(--accent-foreground);}
+.theme-menu p {padding:8px 9px 4px;font-size:10px;line-height:1.5;color:var(--muted-foreground);}
+.workspace-label:has(.theme-control) {position:relative;}
+.theme-control-workspace {position:absolute;right:12px;top:-65px;}
+.theme-control-workspace .theme-menu {inset-inline-end:0;}
+@media (max-width:1000px) {
+  .theme-control-workspace {position:relative;right:auto;top:auto;display:flex;width:100%;margin-top:9px;}
+  .theme-control-workspace .theme-toggle {justify-content:flex-start;gap:9px;width:100%;min-height:40px;}
+  .theme-control-workspace .theme-control-label {position:static;width:auto;height:auto;clip-path:none;overflow:visible;flex:1;text-align:left;font-size:12px;font-weight:500;}
+  .theme-control-public {display:flex;width:100%;}
+  .theme-control-public .theme-toggle {justify-content:flex-start;gap:9px;width:100%;min-height:44px;padding:10px 0;}
+  .theme-control-public .theme-control-label {position:static;width:auto;height:auto;clip-path:none;overflow:visible;flex:1;font-size:13px;font-weight:500;}
+  .theme-control-public .theme-menu {inset-block-start:auto;inset-block-end:calc(100% + 5px);}
+}
+/* Only the brief appearance change adds color transitions. Existing motion,
+   transformations, layout, and reduced-motion preferences are preserved. */
+html[data-theme-transition] :is(body,.public-header,.app-topbar,.sidebar,.panel,.metric-card,.dashboard-hero,.community-cta,.global-visual,.category-section,.how-step,.article-visual,.center-card,.methodology-card,.network-banner,.sidebar-note,.modal,.notice,.toast,.signin-icon,.floating-tag,.ecosystem-visual,.ecosystem-details,.data-table,.empty,input,textarea,select,button,a) {transition:background-color 180ms ease,color 180ms ease,border-color 180ms ease,box-shadow 180ms ease;}
+html[data-theme-transition] :is(h1,h2,h3,h4,p,small,strong,.eyebrow,.breadcrumb,.field-label) {transition:color 180ms ease;}
+@media (prefers-reduced-motion:reduce) {
+  html[data-theme-transition] :is(body,.public-header,.app-topbar,.sidebar,.panel,.metric-card,.dashboard-hero,.community-cta,.global-visual,.category-section,.how-step,.article-visual,.center-card,.methodology-card,.network-banner,.sidebar-note,.modal,.notice,.toast,.signin-icon,.floating-tag,.ecosystem-visual,.ecosystem-details,.data-table,.empty,input,textarea,select,button,a,h1,h2,h3,h4,p,small,strong,.eyebrow,.breadcrumb,.field-label) {transition:none;}
+}
+@media screen {
+  html[data-theme="dark"] .theme-menu {background:var(--theme-glass);border-color:var(--theme-border-strong);box-shadow:var(--theme-shadow-floating);}
+  @supports (backdrop-filter:blur(10px)) {html[data-theme="dark"] .theme-menu {backdrop-filter:blur(12px);}}
+}
+@media print {html {color-scheme:light !important;}.theme-control {display:none !important;}}

@@ -1,0 +1,56 @@
+# Dependencies and generated framework files
+node_modules/
+.pnp
+.pnp.*
+.next/
+.vinext/
+dist/
+out/
+coverage/
+next-env.d.ts
+*.tsbuildinfo
+
+# Local service state and application records
+.wrangler/
+.sites-runtime/
+/data/
+backups/
+logs/
+exports/
+*.sqlite*
+*.db
+*.db-*
+
+# Local settings, credentials and private keys
+.env*
+.dev.vars*
+!.env.example
+!.dev.vars.example
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Generated release material and scratch work
+/output/
+/release-verification/
+tmp/
+temp/
+work/
+outputs/
+.agents/
+.codex/
+
+# Tool and OS metadata
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Generated editions when packaging into the repository root
+/EcoCircuit-Development/
+/EcoCircuit-Portable/
+/EcoCircuit-Portable.zip

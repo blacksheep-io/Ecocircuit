@@ -1,0 +1,5 @@
+# Copy to .dev.vars for local preview; never commit .dev.vars.
+# Production: configure through Sites runtime environment variables.
+# Grants initial admin access only to this authenticated email.
+# Do not configure an email you do not control in production.
+ECOCIRCUIT_ADMIN_EMAIL=seedy@sites.test

@@ -1,0 +1,30 @@
+ECOCIRCUIT — FINAL LOCAL WINDOWS HANDOVER
+13 November 2026 (Asia/Dhaka)
+
+DELIVERABLES
+Development: C:\Users\NOYON\Documents\ChatGPT\EcoCircuit\EcoCircuit-Development
+Portable: C:\Users\NOYON\Documents\ChatGPT\EcoCircuit\EcoCircuit-Portable
+ZIP: C:\Users\NOYON\Documents\ChatGPT\EcoCircuit\EcoCircuit-Portable.zip
+ZIP bytes: 82465297 (82.47 MB)
+Fresh extracted payload: 235081687 bytes (235.08 MB; user data adds to this)
+ZIP SHA256: 8be1923096185c3a5d8f4c67338b6d90430f5c2e26efb712c0bb8797aadac9e8
+
+START / STOP
+Extract the entire ZIP and double-click Start-EcoCircuit.bat. Stop with Stop-EcoCircuit.bat; data is retained. Node.js 24.22.3 x64 and required local runtime modules are bundled. Microsoft Visual C++ v14 x64 Redistributable, a modern browser, and a writable folder are required. If Windows has no working default-browser association, open the printed READY URL. See README-PORTABLE.txt for prerequisite links and detailed commands.
+
+LIVE PREVIEW
+http://127.0.0.1:4317/ is running from the actual EcoCircuit-Portable folder with an explicitly initialized, clearly labelled SIMULATED demo. The ZIP itself contains no pre-existing database, private environment, credentials, API keys, or session keys: first startup creates a fresh local workspace. To use your own live records in the prepared folder, stop, run Use-Live-Data.bat, then start. Initialize-Demo.bat is explicit and separate; startup never resets or seeds live records. Backups and additive restore are described in README-PORTABLE.txt.
+
+VERIFIED
+55 automated tests passed (39 application + 16 portable), with no failures. App typecheck, full lint and production build passed; portable lint passed with zero warnings/errors. Exact portable runtime dependency audit: zero known vulnerabilities.
+
+The ZIP was extracted to a different folder containing spaces and a non-ASCII character. Its bundled Node/CLI ran from another working directory with global Node/development environment unavailable. All nine routes, local sign-in and protections, submissions and private photos, facility approval, assignments, collection, balanced processing, measured analytics, taxonomy/editorial publication, notifications and CSV passed. Database, images, profile and session persisted across restart; logout revoked access. Checksummed backup/additive restore preserved original records; demo initialization and switching did not mix/reset live records. Start/Stop batch launchers and the extracted application's interactive browser UI were verified.
+
+The actual Worker outbound policy was tested against an observer that received zero requests. Core runtime uses local assets, D1/SQLite and R2-compatible storage; no core external API or first-run download is needed. The physical network adapter was not disabled. External reference/map links, email and telephone handlers are optional external actions.
+
+All nine views were checked at 360, 390, 430, 768, 1024, 1366 and 1920 pixels; tables contain their own horizontal scroll. Signature SVG architecture controls, chart controls, search, dialogs/focus, mobile navigation, profile and submission form behavior were inspected.
+
+LIMITS
+Tests ran on Windows 10 IoT Enterprise LTSC 2021, build 19044, x64. Windows 11, other Windows 10 editions, a second physical computer and a clean installation were not independently tested. Upstream workerd's current support baseline is Windows 11; the named Windows 10 edition has actual local execution evidence. The local account is a single passwordless administrator on localhost; this is not a public multi-user authentication service. No hosted deployment, commit or push was performed.
+
+Original source/build fingerprints stayed unchanged throughout packaging. Development private state was never copied. The source documentation retains dated checkpoints; this final report supersedes their pending-artifact status. Machine-readable gates, runtime audit and extracted acceptance are in release-verification/.
