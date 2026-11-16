@@ -15,6 +15,10 @@ The source uses React and TypeScript through Vinext, with Cloudflare Workers, D1
 
 Declared device weights are estimates; processing weights come from operator records. The lifecycle is `submitted → assigned → collected → processing → completed`, with eligible cancellation or reassignment. Simulated demonstration data is explicitly separated from live records.
 
+## Hosted application
+
+[Open EcoCircuit](https://ecocircuit-blacksheep-io.srabonisheikh578.chatgpt.site). The private deployment requires ChatGPT sign-in and approved access. See the [hosting notes](docs/HOSTING.md) for production storage, verification and future publication.
+
 ## Run locally
 
 Install Node.js 24 or later and npm. The existing local verification notes used Node.js **24.22.3 x64** on Windows. Initial dependency installation needs package-registry access.
