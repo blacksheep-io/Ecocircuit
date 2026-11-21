@@ -24,7 +24,7 @@ function slash(value) { return value.split(path.sep).join("/"); }
 function inside(parent, target) { const rel = path.relative(parent, target); return rel === "" || (!rel.startsWith(`..${path.sep}`) && rel !== ".." && !path.isAbsolute(rel)); }
 function allowedSource(relative) {
   const parts = slash(relative).split("/");
-  if (parts.some(part => OMIT_PARTS.has(part))) return false;
+  if (parts.some(part => OMIT_PARTS.has(part) || part === ".vercel" || part === ".hosted-build")) return false;
   const name = parts.at(-1);
   if (/^(\.env|\.dev\.vars)/i.test(name) && !name.endsWith(".example")) return false;
   return !/\.(?:pem|key|pfx|p12|sqlite|sqlite3|db|log|tsbuildinfo)$/i.test(name) && !/-wal$|-shm$/.test(name);
@@ -65,7 +65,7 @@ async function sourceFiles(root) {
   for (const name of ["README.md", ...PLATFORM_FILES.map(name => `platform/${name}`), "platform/.openai/hosting.json"]) {
     const file = path.join(root, name); if (await exists(file)) output.push(file);
   }
-  for (const directory of ["docs", "tools", "tests", ...PLATFORM_DIRECTORIES.map(name => `platform/${name}`)]) {
+  for (const directory of ["docs", "tools", "tests", "hosting", ...PLATFORM_DIRECTORIES.map(name => `platform/${name}`)]) {
     output.push(...await filesUnder(path.join(root, directory), relative => allowedSource(relative)));
   }
   return [...new Set(output)].sort((a, b) => slash(a).localeCompare(slash(b), "en"));
@@ -119,12 +119,17 @@ async function noticesFor(item, licenseDirectory, required) {
   invariant(!required || files.length, `No full license/notice found for copied runtime package ${item.manifest.name}. Cache its official text as ${path.basename(fallback)}.`);
   return files;
 }
-async function writeNotices(packages, runtimeDirectories, licenseDirectory, destination) {
+async function writeNotices(packages, runtimeDirectories, licenseDirectory, vendorDirectory, destination) {
   const inventory = [];
   for (const item of packages.values()) {
     const name = item.manifest.name, version = item.manifest.version;
     const id = `${name.replace(/^@/, "").replaceAll("/", "__")}@${version}`;
     const files = await noticesFor(item, licenseDirectory, runtimeDirectories.has(item.directory)), noticePaths = [];
+    if (name === "qrcode-generator" && files.length === 0) {
+      const qrNotice = path.join(vendorDirectory, `qrcode-generator-${version}.LICENSE.txt`);
+      invariant(await exists(qrNotice), "The bundled QR encoder requires its versioned MIT notice.");
+      files.push(qrNotice);
+    }
     for (const file of files) {
       const relative = inside(item.directory, file) ? path.relative(item.directory, file) : path.basename(file);
       const target = path.join(destination, id, relative); await copy(file, target); noticePaths.push(slash(path.relative(destination, target)));
@@ -227,7 +232,7 @@ export async function packageRelease(options = {}) {
     for (const item of runtimeGraph.values()) await copyTree(item.directory, path.join(runtime, "node_modules", item.relative), packageFilter);
     await runtimeLock(runtimeGraph, platformRoot, runtime);
     await installNode(nodeZip, path.join(runtime, "node"));
-    const inventory = await writeNotices(allPackages, new Set(runtimeGraph.keys()), licenseDirectory, path.join(portable, "licenses"));
+    const inventory = await writeNotices(allPackages, new Set(runtimeGraph.keys()), licenseDirectory, path.join(platformRoot, "vendor"), path.join(portable, "licenses"));
     await copy(path.join(runtime, "node", "LICENSE"), path.join(portable, "licenses", "Node-LICENSE.txt"));
     for (const file of ["native-LGPL-3.0.txt", "native-GPL-3.0.txt"]) await copy(path.join(licenseDirectory, file), path.join(portable, "licenses", "native", file));
     await writeFile(path.join(portable, "licenses", "native", "SOURCES.txt"), ["Native image library source/build information", "", "The exact installed native library versions are recorded in inventory.json and the @img/sharp-win32-x64 versions.json copied beside its README and LICENSE.", "Upstream Sharp code: https://github.com/lovell/sharp", "Upstream Windows/native dependency build recipes and dependency source references: https://github.com/lovell/sharp-libvips", "Upstream libvips code: https://github.com/libvips/libvips", "The upstream package README records per-library license/source links. Retain those links and full local notices with the DLLs.", "GNU license text sources: https://www.gnu.org/licenses/lgpl-3.0.txt and https://www.gnu.org/licenses/gpl-3.0.txt", "Cached identical texts obtained from the GCC project's source mirror: https://raw.githubusercontent.com/gcc-mirror/gcc/master/COPYING3.LIB and https://raw.githubusercontent.com/gcc-mirror/gcc/master/COPYING3", ""].join("\r\n"));

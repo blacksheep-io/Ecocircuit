@@ -1,5 +1,33 @@
-import { sqliteTable, text, integer, real, index, uniqueIndex, check } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, real, index, uniqueIndex, check, primaryKey } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
+
+export const hostedFileChunks = sqliteTable("hosted_file_chunks", {
+  objectKey: text("object_key").notNull(),
+  part: integer("part").notNull(),
+  encoded: text("encoded").notNull(),
+}, table => [
+  primaryKey({columns:[table.objectKey, table.part]}),
+  check("hosted_file_part_bounds", sql`typeof(${table.part})='integer' AND ${table.part} BETWEEN 0 AND 13`),
+  check("hosted_file_chunk_size", sql`typeof(${table.encoded})='text' AND length(${table.encoded}) BETWEEN 4 AND 524288`),
+]);
+
+export const hostedAccounts = sqliteTable("hosted_accounts", {
+  id: text("id").primaryKey(),
+  email: text("email").notNull(),
+  name: text("name").notNull(),
+  passwordHash: text("password_hash").notNull(),
+  createdAt: integer("created_at").notNull(),
+}, table => [uniqueIndex("hosted_accounts_email_unique").on(table.email)]);
+
+export const hostedSessions = sqliteTable("hosted_sessions", {
+  tokenHash: text("token_hash").primaryKey(),
+  memberId: text("member_id").references(() => hostedAccounts.id, {onDelete: "cascade"}),
+  ownerMarker: text("owner_marker"),
+  expiresAt: integer("expires_at").notNull(),
+}, table => [
+  index("hosted_sessions_expiry_idx").on(table.expiresAt),
+  check("hosted_sessions_single_identity", sql`(${table.memberId} IS NULL) != (${table.ownerMarker} IS NULL)`),
+]);
 
 export const users = sqliteTable("users", {
   id:text("id").primaryKey(), email:text("email").notNull(), name:text("name").notNull(),
@@ -37,3 +65,48 @@ export const processingRecords = sqliteTable("processing_records", {
 export const notifications = sqliteTable("notifications", {id:text("id").primaryKey(),userId:text("user_id").notNull().references(()=>users.id,{onDelete:"restrict"}),title:text("title").notNull(),message:text("message").notNull(),submissionId:text("submission_id").references(()=>submissions.id,{onDelete:"restrict"}),readAt:text("read_at"),createdAt:text("created_at").notNull()},t=>[index("notifications_user_read_idx").on(t.userId,t.readAt)]);
 export const auditLogs = sqliteTable("audit_logs", {id:text("id").primaryKey(),actorId:text("actor_id").notNull().references(()=>users.id,{onDelete:"restrict"}),action:text("action").notNull(),entityType:text("entity_type").notNull(),entityId:text("entity_id").notNull(),detail:text("detail").notNull(),createdAt:text("created_at").notNull()},t=>[index("audit_created_idx").on(t.createdAt)]);
 export const rateLimits = sqliteTable("rate_limits", {key:text("key").primaryKey(),window:integer("window").notNull(),count:integer("count").notNull()});
+
+// A submission is the tracked batch. Individual device identities are optional;
+// adding traceability never splits or rewrites an existing submission.
+// 0002_traceability.sql also installs cross-row/count/integer integrity triggers
+// and automatic batch identities, which Drizzle's table snapshot cannot model.
+export const traceBatches = sqliteTable("trace_batches", {
+  submissionId:text("submission_id").primaryKey().references(()=>submissions.id,{onDelete:"restrict"}),
+  batchCode:text("batch_code").notNull(), publicToken:text("public_token").notNull(),
+  publicEnabled:integer("public_enabled").notNull().default(0), createdAt:text("created_at").notNull(),
+},t=>[
+  uniqueIndex("trace_batches_code_unique").on(t.batchCode), uniqueIndex("trace_batches_token_unique").on(t.publicToken),
+  check("trace_batches_public_check",sql`${t.publicEnabled} IN (0,1)`),
+  check("trace_batches_token_check",sql`length(${t.publicToken}) = 64 AND ${t.publicToken} NOT GLOB '*[^0-9a-f]*'`),
+]);
+export const trackedDevices = sqliteTable("tracked_devices", {
+  id:text("id").primaryKey(), submissionId:text("submission_id").notNull().references(()=>traceBatches.submissionId,{onDelete:"restrict"}),
+  publicToken:text("public_token").notNull(), label:text("label").notNull(), serialNumber:text("serial_number").notNull().default(""),
+  createdBy:text("created_by").notNull().references(()=>users.id,{onDelete:"restrict"}), createdAt:text("created_at").notNull(),
+},t=>[
+  uniqueIndex("tracked_devices_token_unique").on(t.publicToken), index("tracked_devices_submission_idx").on(t.submissionId),
+  check("tracked_devices_token_check",sql`length(${t.publicToken}) = 64 AND ${t.publicToken} NOT GLOB '*[^0-9a-f]*'`),
+  check("tracked_devices_label_check",sql`length(trim(${t.label})) BETWEEN 1 AND 120`),
+  check("tracked_devices_serial_check",sql`length(${t.serialNumber}) <= 120`),
+]);
+export const lifecycleEvents = sqliteTable("lifecycle_events", {
+  id:text("id").primaryKey(), submissionId:text("submission_id").notNull().references(()=>traceBatches.submissionId,{onDelete:"restrict"}),
+  deviceId:text("device_id").references(()=>trackedDevices.id,{onDelete:"restrict"}), kind:text("kind").notNull(), statusSnapshot:text("status_snapshot").notNull(),
+  actorId:text("actor_id").notNull().references(()=>users.id,{onDelete:"restrict"}), facilityId:text("facility_id").references(()=>centers.id,{onDelete:"restrict"}),
+  note:text("note").notNull().default(""), occurredAt:text("occurred_at").notNull(), recordedAt:text("recorded_at").notNull(),
+},t=>[
+  index("lifecycle_events_submission_time_idx").on(t.submissionId,t.occurredAt,t.id), index("lifecycle_events_device_idx").on(t.deviceId),
+  check("lifecycle_events_kind_check",sql`${t.kind} IN ('transport','received','inspection','decision','destination')`),
+  check("lifecycle_events_status_check",sql`${t.statusSnapshot} IN ('submitted','assigned','collected','processing','completed','cancelled')`),
+  check("lifecycle_events_note_check",sql`length(${t.note}) <= 4000`),
+]);
+export const traceEvidence = sqliteTable("trace_evidence", {
+  id:text("id").primaryKey(), eventId:text("event_id").notNull().references(()=>lifecycleEvents.id,{onDelete:"restrict"}),
+  slot:integer("slot").notNull(), objectKey:text("object_key").notNull(), mime:text("mime").notNull(), size:integer("size").notNull(),
+  uploadedBy:text("uploaded_by").notNull().references(()=>users.id,{onDelete:"restrict"}), createdAt:text("created_at").notNull(),
+},t=>[
+  uniqueIndex("trace_evidence_object_unique").on(t.objectKey), uniqueIndex("trace_evidence_event_slot_unique").on(t.eventId,t.slot),
+  check("trace_evidence_slot_check",sql`typeof(${t.slot}) = 'integer' AND ${t.slot} BETWEEN 0 AND 4`),
+  check("trace_evidence_mime_check",sql`${t.mime} IN ('image/jpeg','image/png','image/webp')`),
+  check("trace_evidence_size_check",sql`typeof(${t.size}) = 'integer' AND ${t.size} BETWEEN 1 AND 5242880`),
+]);

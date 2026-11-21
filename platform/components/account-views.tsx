@@ -1,7 +1,7 @@
 "use client";
 /* eslint-disable @next/next/no-html-link-for-pages -- Auth dispatch and CSV downloads require native full navigation. */
 
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type KeyboardEvent } from "react";
 import { Check, Download, FileCheck2, LogOut, ShieldCheck, Users, X } from "lucide-react";
 import type { AdminData, Role, User } from "../lib/contracts";
 import type { LocalRuntime } from "../lib/runtime";
@@ -11,14 +11,26 @@ import { ContentAdmin } from "./content-admin";
 import { Badge, Empty, FormField, Modal, Notice, PanelHeading, SubmitButton, dateLabel, titleCase } from "./ui";
 
 type Notify = (message:string,error?:boolean)=>void;
-const roleOptions:Role[] = ["consumer","collector","recycler","admin"];
+type MemberRole = Exclude<Role,"admin">;
+const roleOptions:MemberRole[] = ["consumer","collector","recycler"];
 
 export function AdminView({data,onRefresh,onSelect,onNotify}:{data:AdminData;onRefresh:()=>void;onSelect:(id:string)=>void;onNotify:Notify}) {
   const [tab,setTab] = useState("approvals");
   const [busy,setBusy] = useState<string|null>(null);
   const [error,setError] = useState("");
-  const [proposal,setProposal] = useState<{user:User;role:Role}|null>(null);
+  const [proposal,setProposal] = useState<{user:User;role:MemberRole}|null>(null);
   const pending = data.centers.filter(center=>center.status==="pending");
+  const tabs=[{id:"approvals",label:"Approvals",count:pending.length},{id:"people",label:"People",count:data.counts.users},{id:"requests",label:"Requests",count:data.counts.submissions},{id:"content",label:"Content"},{id:"audit",label:"Audit trail"}];
+  function moveTab(event:KeyboardEvent<HTMLButtonElement>,index:number) {
+    let next=index;
+    if(event.key==="ArrowRight")next=(index+1)%tabs.length;
+    else if(event.key==="ArrowLeft")next=(index+tabs.length-1)%tabs.length;
+    else if(event.key==="Home")next=0;
+    else if(event.key==="End")next=tabs.length-1;
+    else return;
+    event.preventDefault();setTab(tabs[next].id);setError("");
+    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+  }
 
   async function reviewCenter(id:string,status:"approved"|"rejected") {
     setBusy(id);setError("");
@@ -47,7 +59,7 @@ export function AdminView({data,onRefresh,onSelect,onNotify}:{data:AdminData;onR
 
   return <div className="admin-view">
     <div className="admin-tabs tabs" role="tablist" aria-label="Administration sections">
-      {[{id:"approvals",label:"Approvals",count:pending.length},{id:"people",label:"People",count:data.counts.users},{id:"requests",label:"Requests",count:data.counts.submissions},{id:"content",label:"Content"},{id:"audit",label:"Audit trail"}].map(item=><button key={item.id} type="button" role="tab" id={`admin-tab-${item.id}`} aria-selected={tab===item.id} aria-controls={`admin-panel-${item.id}`} className={tab===item.id?"active":""} onClick={()=>{setTab(item.id);setError("");}}>{item.label}{item.count!==undefined&&<span>{item.count}</span>}</button>)}
+      {tabs.map((item,index)=><button key={item.id} type="button" role="tab" id={`admin-tab-${item.id}`} aria-selected={tab===item.id} aria-controls={`admin-panel-${item.id}`} tabIndex={tab===item.id?0:-1} className={tab===item.id?"active":""} onClick={()=>{setTab(item.id);setError("");}} onKeyDown={event=>moveTab(event,index)}>{item.label}{item.count!==undefined&&<span>{item.count}</span>}</button>)}
     </div>
     {error&&!proposal&&<Notice error>{error}</Notice>}
     <section className="panel" role="tabpanel" id={`admin-panel-${tab}`} aria-labelledby={`admin-tab-${tab}`}>
@@ -60,8 +72,17 @@ export function AdminView({data,onRefresh,onSelect,onNotify}:{data:AdminData;onR
         </>}
       </>}
       {tab==="people"&&<>
-        <PanelHeading title="People & permissions" subtitle="Roles are enforced by the server. Role changes are recorded in the audit trail."/>
-        {data.users.length?<div className="table-scroll"><table className="data-table"><thead><tr><th>Account</th><th>District</th><th>Joined</th><th>Role</th></tr></thead><tbody>{data.users.map(user=><tr key={user.id}><td><strong>{user.name}</strong><small>{user.email}</small></td><td>{user.district||"Not provided"}</td><td>{dateLabel(user.createdAt)}</td><td><label><span className="sr-only">Role for {user.name}</span><select value={user.role} disabled={busy!==null} onChange={event=>{const next=event.target.value as Role;if(next!==user.role){setError("");setProposal({user,role:next});}}}>{roleOptions.map(role=><option key={role} value={role}>{titleCase(role)}</option>)}</select></label></td></tr>)}</tbody></table></div>:<Empty icon={<Users size={29}/>} title="No accounts yet" description="Accounts appear after a visitor signs in."/>}
+        <PanelHeading title="People & permissions" subtitle="Manage consumer and facility roles. Changes appear in the audit trail."/>
+        {data.users.length?<div className="table-scroll"><table className="data-table"><thead><tr><th>Account</th><th>District</th><th>Joined</th><th>Role</th></tr></thead><tbody>{data.users.map(user=><tr key={user.id}>
+          <td><strong>{user.name}</strong><small>{user.email}</small></td><td>{user.district||"Not provided"}</td><td>{dateLabel(user.createdAt)}</td>
+          <td>{user.role==="admin"?<><strong>Administrator</strong><small>Fixed owner role</small></>:<label>
+            <span className="sr-only">Role for {user.name}</span>
+            <select value={user.role} disabled={busy!==null} onChange={event=>{
+              const next=roleOptions.find(role=>role===event.target.value);
+              if(next && next!==user.role){setError("");setProposal({user,role:next});}
+            }}>{roleOptions.map(role=><option key={role} value={role}>{titleCase(role)}</option>)}</select>
+          </label>}</td>
+        </tr>)}</tbody></table></div>:<Empty icon={<Users size={29}/>} title="No accounts yet" description="Accounts appear after a visitor signs in."/>}
       </>}
       {tab==="requests"&&<>
         <PanelHeading title="Platform requests" subtitle="The 200 most recent submissions. Open a request to inspect its lifecycle and assign an approved facility." action={<a className="button button-outline" href="/api/research/export" download><Download size={16}/>Export monthly aggregates</a>}/>
@@ -76,7 +97,7 @@ export function AdminView({data,onRefresh,onSelect,onNotify}:{data:AdminData;onR
     {proposal&&<Modal busy={busy!==null} title="Change account permissions" description="Review the account and new role before saving this administrative change." onClose={()=>{if(!busy){setProposal(null);setError("");}}}>
       <form onSubmit={confirmRole} className="form-grid">
         <div><strong>{proposal.user.name}</strong><p>{proposal.user.email}</p></div>
-        <Notice>The role will change from <strong>{titleCase(proposal.user.role)}</strong> to <strong>{titleCase(proposal.role)}</strong>. {proposal.role==="admin"?"Administrators can manage accounts, facilities, and all requests.":"Existing work may prevent a role change until it is reassigned."}</Notice>
+        <Notice>The role will change from <strong>{titleCase(proposal.user.role)}</strong> to <strong>{titleCase(proposal.role)}</strong>. Active assignments must be resolved before changing an operator’s role.</Notice>
         {error&&<Notice error>{error}</Notice>}
         <div className="field-row"><button className="button button-outline" type="button" disabled={busy!==null} onClick={()=>{setProposal(null);setError("");}}>Keep current role</button><SubmitButton busy={busy!==null}>Confirm role change</SubmitButton></div>
       </form>
@@ -87,6 +108,7 @@ export function AdminView({data,onRefresh,onSelect,onNotify}:{data:AdminData;onR
 export function SettingsView({user,onSaved,onNotify,runtime}:{user:User;onSaved:(user:User)=>void;onNotify:Notify;runtime?:LocalRuntime|null}) {
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
+  const memberIdentifier=!runtime && user.email.endsWith("@members.ecocircuit.invalid");
   async function save(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();const form=new FormData(event.currentTarget);setBusy(true);setError("");
     try {
@@ -98,16 +120,19 @@ export function SettingsView({user,onSaved,onNotify,runtime}:{user:User;onSaved:
   return <div className="settings-view">
     <section className="panel">
       <PanelHeading title="Your profile" subtitle="Keep the details used to coordinate your collection requests up to date."/>
-      <form className="form-grid" onSubmit={save}>
+      <form className="form-grid" onSubmit={save} aria-busy={busy}><fieldset className="form-fields form-grid" disabled={busy}>
         <FormField label="Full name" required><input name="name" autoComplete="name" minLength={2} maxLength={100} required defaultValue={user.name}/></FormField>
         <div className="field-row"><FormField label="Phone number" hint="Optional. Include your country code when needed."><input name="phone" type="tel" autoComplete="tel" maxLength={30} defaultValue={user.phone}/></FormField><FormField label="District" hint="Your usual location. Each submission keeps its own address."><input name="district" autoComplete="address-level2" maxLength={80} defaultValue={user.district}/></FormField></div>
         {error&&<Notice error>{error}</Notice>}
         <div><SubmitButton busy={busy}>Save profile</SubmitButton></div>
-      </form>
+      </fieldset></form>
     </section>
     <section className="panel">
-      <PanelHeading title="Identity & account access" subtitle={runtime?"This portable workspace uses a local administrator account on this computer.":"EcoCircuit uses Sign in with ChatGPT for your identity and session."}/>
-      <div className="form-grid"><div className="field-row"><FormField label={runtime?"Local account identifier":"Sign-in email"}><input readOnly value={user.email} aria-readonly="true"/></FormField><FormField label="Account role"><input readOnly value={titleCase(user.role)} aria-readonly="true"/></FormField></div><Notice>{runtime?"Local access has no password or email recovery. Anyone using this Windows account can open the administrator workspace. Keep the application folder and its backups private.":"Manage your password and account recovery with your identity provider. An EcoCircuit administrator manages operator permissions."}</Notice><div><a className="button button-outline" href="/signout-with-chatgpt?return_to=%2F" target="_top"><LogOut size={17}/>Sign out</a></div></div>
+      <PanelHeading title="Identity & account access"/>
+      <div className="form-grid"><div className="field-row">
+        <FormField label={runtime?"Local account identifier":memberIdentifier?"Member identifier":"Sign-in email"}><input readOnly value={user.email} aria-readonly="true"/></FormField>
+        <FormField label="Account role"><input readOnly value={titleCase(user.role)} aria-readonly="true"/></FormField>
+      </div><Notice>{runtime?"Sign in with the owner password configured for this portable installation.":memberIdentifier?"EcoCircuit uses this identifier for your workspace records. Sign in with the private email address you registered with.":user.role==="admin"?"This is the site owner account. Administrator access is managed through the server configuration.":"The site owner manages permissions for collection and recycling operators."}</Notice><div><a className="button button-outline" href="/signout-with-chatgpt?return_to=%2F" target="_top"><LogOut size={17}/>Sign out</a></div></div>
     </section>
   </div>;
 }

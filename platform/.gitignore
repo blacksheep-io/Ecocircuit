@@ -13,6 +13,7 @@
 /dist/
 /.next/
 /.vinext/
+/.hosted-build/
 /out/
 next-env.d.ts
 *.tsbuildinfo

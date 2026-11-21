@@ -1,11 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {randomBytes,createHash,createHmac} from "node:crypto";
 import {mkdtemp,mkdir,writeFile,readFile,symlink,link,rm,lstat,realpath,access} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join,resolve,relative,isAbsolute,basename,sep} from "node:path";
 import {setImmediate} from "node:timers/promises";
 import {assertSafePath,assertSafeTree,ensurePortableDataRoot,ensureDataset,inside,writeJson,readJson} from "../tools/portable/common.mjs";
-import {createSessionStore} from "../tools/portable/sessions.mjs";
+import {createSessionStore as openSessions} from "../tools/portable/sessions.mjs";
+import {configureOwner,readOwner,ownerAuthenticator} from "../tools/portable/owner.mjs";
+
+const sessionVerifier=randomBytes(32).toString("hex");
+const createSessionStore=(directory,options={})=>openSessions(directory,{ownerVerifier:sessionVerifier,...options});
 
 const prefix="ecocircuit-portable-path-session-";
 async function fixture(t){
@@ -22,6 +27,40 @@ async function fixture(t){
 function deferred(){let resolvePromise;const promise=new Promise(resolve=>{resolvePromise=resolve;});return {promise,resolve:resolvePromise};}
 const cookieHeader=value=>value.split(";",1)[0];
 const unsafe=error=>error?.code==="UNSAFE_PORTABLE_PATH";
+
+test("only local setup configures the first owner, stores a salted verifier, and limits password attempts",async t=>{
+  const {root}=await fixture(t),other=(await fixture(t)).root,email="operator@example.invalid",password=randomBytes(32).toString("hex");
+  assert.equal(await readOwner(root),null);
+  await assert.rejects(configureOwner(root,email,"short"),/12 and 256/);
+  const owner=await configureOwner(root,email.toUpperCase(),password);
+  assert.equal(owner.email,email);
+  assert.equal(JSON.stringify(owner).includes(password),false);
+  const second=await configureOwner(other,email,password);
+  assert.notEqual(owner.salt,second.salt);assert.notEqual(owner.verifier,second.verifier);
+  await assert.rejects(configureOwner(root,"another@example.invalid",password),/already has an owner/);
+  assert.deepEqual(await readOwner(root),owner);
+  const authenticate=ownerAuthenticator(owner);
+  assert.equal(await authenticate(email,password),200);
+  for(let attempt=0;attempt<5;attempt++)assert.equal(await authenticate(email,"wrong password"),401);
+  assert.equal(await authenticate(email,password),429);
+  await writeJson(join(root,"data","owner.json"),null);
+  await assert.rejects(readOwner(root),/configuration is invalid/);
+});
+
+test("legacy passwordless cookies and cookies from another portable owner stay signed out",async t=>{
+  const {root}=await fixture(t),directory=await ensureDataset(root,"live");
+  const secret=randomBytes(32).toString("hex"),expiry=Date.now()+3600000,payload=randomBytes(32).toString("hex")+"."+expiry;
+  const token=payload+"."+createHmac("sha256",secret).update(payload).digest("hex");
+  const legacyCookie="ecocircuit_portable_session="+token;
+  await writeFile(join(directory,"session-key"),secret);
+  await writeJson(join(directory,"sessions.json"),{sessions:{[createHash("sha256").update(token).digest("hex")]:expiry}});
+  const store=await createSessionStore(directory);
+  assert.equal(store.authenticated(legacyCookie),false);
+  const cookie=cookieHeader(await store.login());
+  assert.equal((await createSessionStore(directory)).authenticated(cookie),true);
+  const imported=await openSessions(directory,{ownerVerifier:randomBytes(32).toString("hex")});
+  assert.equal(imported.authenticated(cookie),false);
+});
 
 test("portable paths reject lexical escapes while allowing ordinary dot-prefixed child names",async t=>{
   const {root,external}=await fixture(t);

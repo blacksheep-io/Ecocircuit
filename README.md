@@ -12,12 +12,15 @@ The source uses React and TypeScript through Vinext, with Cloudflare Workers, D1
 - Role-based dashboards, organization review, collection assignments and processing records with mass-balance validation.
 - Category and learning-guide management, notifications, audit history and aggregate CSV export.
 - Collection discovery, an illustrative electronics ecosystem and documented impact methodology.
+- Printable batch and device QR labels, an auditable lifecycle timeline, private evidence and opt-in public tracking. Open a submission to manage its labels, or use **Track a device** to look up a code.
 
 Declared device weights are estimates; processing weights come from operator records. The lifecycle is `submitted → assigned → collected → processing → completed`, with eligible cancellation or reassignment. Simulated demonstration data is explicitly separated from live records.
 
 ## Hosted application
 
 [Open EcoCircuit](https://ecocircuit-blacksheep-io.srabonisheikh578.chatgpt.site). The private deployment requires ChatGPT sign-in and approved access. See the [hosting notes](docs/HOSTING.md) for production storage, verification and future publication.
+
+The Vercel edition uses password sign-in for one configured owner. Other people can create a member account through **Join the network** and submit their facility for review. Its Worker supports private D1 image storage or a private R2 bucket. [Vercel deployment guide](docs/VERCEL.md) · [Traceability and owner access](docs/ECOCIRCUIT_2_HANDOVER.md)
 
 ## Run locally
 
@@ -50,7 +53,7 @@ Use the printed `READY` address. Stop from a second terminal at the repository r
 node .\tools\portable\cli.mjs stop --root .
 ```
 
-This gateway creates a separate `data/` tree and uses an offline local administrator. Keep it on loopback. Its passwordless local demonstration access is not a public multi-user authentication service. See the [user guide](docs/USER_GUIDE.md), [security notes](docs/SECURITY.md) and [known issues](docs/KNOWN_ISSUES.md).
+This gateway creates a separate `data/` tree. On first start, set an owner email and password in the console, then sign in at the loopback address. Each portable installation stores its own owner configuration. [Portable instructions](docs/README-PORTABLE-DRAFT.txt) · [Security notes](docs/SECURITY.md)
 
 ## Project layout
 

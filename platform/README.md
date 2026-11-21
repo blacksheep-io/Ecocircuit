@@ -37,6 +37,6 @@ Tests use actual SQLite and an in-memory R2-compatible adapter. `npm start` prev
 - `.openai/hosting.json`: logical D1/R2 bindings; no Site is registered yet.
 - `scripts/`: retained Sites runtime integration and the local migration helper.
 
-Hosted access must pass through the Sites identity gateway. Set `ECOCIRCUIT_ADMIN_EMAIL` for the real authenticated administrator before its first account mapping. Never expose an alternative Worker endpoint that accepts untrusted identity headers. Private image storage, bootstrap configuration, migration operation, and publishing are detailed in the [deployment guide](../docs/DEPLOYMENT.md).
+Set `ECOCIRCUIT_ADMIN_EMAIL` in the server environment to designate the site owner. The API checks the gateway identity on every authenticated request, including for existing accounts. Other members start as consumers and can apply for a facility role. The People panel manages consumer, collector and recycler roles. Only the server configuration can designate the administrator. Keep the Worker behind a gateway that authenticates the caller and replaces incoming identity headers. [Deployment guide](../docs/DEPLOYMENT.md)
 
 No source commit, push, or hosted publication is authorized by the master directive without explicit permission.

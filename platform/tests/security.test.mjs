@@ -343,7 +343,88 @@ test("owner cancellation closes an active assignment and prevents later collecti
   assert.equal(cancelled.status, 200, cancelled.text);
   assert.equal((await api(h, h.alice, `/api/submissions/${item.id}`)).json.data.submission.status, "cancelled");
   const stale = await api(h, operator, `/api/assignments/${assignment.id}`, { method: "PATCH", body: { action: "accept" } });
-  assert.ok([400, 409, 422].includes(stale.status), stale.text);
+  assert.equal(stale.status, 404, stale.text);
+});
+
+test("declining an assignment revokes operator access to private request data and images", async (t) => {
+  const h = harness(t);
+  const operator = actor("private-decline-collector");
+  const center = await approvedCenter(h, operator);
+  const item = await createSubmission(h, h.alice);
+  const png = Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfZkAAAAASUVORK5CYII=", "base64"));
+  const uploaded = await api(h, h.alice, `/api/submissions/${item.id}/images`, {method:"POST", body:png, headers:{"content-type":"image/png"}});
+  assert.equal(uploaded.status, 201, uploaded.text);
+  const assignment = await assign(h, item, center);
+  assert.equal((await api(h, operator, `/api/submissions/${item.id}`)).status, 200);
+  assert.equal((await api(h, operator, uploaded.json.data.url)).status, 200);
+
+  const declined = await api(h, operator, `/api/assignments/${assignment.id}`, {method:"PATCH", body:{action:"reject"}});
+  assert.equal(declined.status, 200, "A successful rejection must not fail its post-commit read");
+  assert.equal(declined.json.data.status, "rejected");
+  assert.equal((await api(h, operator, `/api/submissions/${item.id}`)).status, 404);
+  assert.equal((await api(h, operator, uploaded.json.data.url)).status, 404);
+  const requests = await api(h, operator, "/api/submissions");
+  assert.equal(requests.json.data.total, 0);
+  assert.ok(!requests.text.includes(item.address));
+  const work = await api(h, operator, "/api/assignments");
+  assert.equal(work.json.data.length, 0);
+  assert.ok(!work.text.includes(item.address));
+  assert.equal((await api(h, operator, `/api/assignments/${assignment.id}`, {method:"PATCH",body:{action:"accept"}})).status, 404);
+
+  const owner = await api(h, h.alice, `/api/submissions/${item.id}`);
+  assert.equal(owner.status, 200, owner.text);
+  assert.equal(owner.json.data.assignments[0].status, "rejected");
+  const oversight = await api(h, h.admin, "/api/assignments");
+  assert.ok(oversight.json.data.some(row => row.id === assignment.id && row.status === "rejected"));
+});
+
+test("concurrent facility applications cannot exceed three pending requests", {timeout:3000}, async (t) => {
+  const h = harness(t);
+  const facility = {
+    name:"Pending review facility",kind:"collection",district:"Dhaka",address:"Test facility address, Dhaka",
+    phone:"+8801700000000",email:h.alice.email,hours:"By appointment",categories:["computers"],capacityKg:10,
+  };
+  for(let i=0;i<2;i++) assert.equal((await api(h,h.alice,"/api/centers",{method:"POST",body:facility})).status,201);
+  let reachedRead, releaseRead;
+  const reached = new Promise(resolveRead => {reachedRead=resolveRead;});
+  const released = new Promise(resolveRead => {releaseRead=resolveRead;});
+  let paused=false;
+  h.DB.afterRead=async(sql,_values,row)=>{
+    if(!paused && /SELECT count\(\*\) AS n FROM centers WHERE owner_id=\? AND status='pending'/.test(sql)){
+      assert.equal(row.n,2);paused=true;reachedRead();await released;
+    }
+  };
+  const stale=api(h,h.alice,"/api/centers",{method:"POST",body:{...facility,name:"Stale pending applicant"}});
+  await reached;
+  const winning=await api(h,h.alice,"/api/centers",{method:"POST",body:{...facility,name:"Current pending applicant"}});
+  releaseRead();
+  const denied=await stale;
+  assert.equal(winning.status,201,winning.text);
+  assert.equal(denied.status,409,denied.text);
+  assert.equal(denied.json.error.code,"APPLICATION_LIMIT");
+  assert.equal(h.DB.sqlite.prepare("SELECT count(*) AS n FROM centers WHERE owner_id=? AND status='pending'").get(h.alice.userId).n,3);
+  assert.equal(h.DB.sqlite.prepare("SELECT count(*) AS n FROM audit_logs WHERE action='center.applied'").get().n,3);
+});
+
+test("collection racing an image upload leaves neither image nor false image audit", async (t) => {
+  const h = harness(t);
+  const operator = actor("upload-race-collector");
+  const center = await approvedCenter(h,operator);
+  const item = await createSubmission(h,h.alice);
+  const assignment = await assign(h,item,center);
+  await advance(h,operator,assignment,"accept");
+  const put=h.BUCKET.put.bind(h.BUCKET);
+  h.BUCKET.put=async(...args)=>{
+    await put(...args);
+    await advance(h,operator,assignment,"collect");
+  };
+  const png=Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfZkAAAAASUVORK5CYII=","base64"));
+  const upload=await api(h,h.alice,`/api/submissions/${item.id}/images`,{method:"POST",body:png,headers:{"content-type":"image/png"}});
+  assert.equal(upload.status,409,upload.text);
+  assert.equal(h.DB.sqlite.prepare("SELECT count(*) AS n FROM submission_images WHERE submission_id=?").get(item.id).n,0);
+  assert.equal(h.DB.sqlite.prepare("SELECT count(*) AS n FROM audit_logs WHERE entity_id=? AND action='submission.image-added'").get(item.id).n,0);
+  assert.equal(h.BUCKET.objects.size,0,"The unsuccessful upload object must be removed");
+  assert.equal((await api(h,h.alice,`/api/submissions/${item.id}`)).json.data.submission.status,"collected");
 });
 
 test("processing enforces mass and units, persists once, and drives measured analytics", async (t) => {
@@ -586,19 +667,59 @@ test("operator demotion cannot race with creation of active work", { timeout: 30
   assert.equal(h.DB.sqlite.prepare("SELECT role FROM users WHERE id=?").get(operator.userId).role, "collector");
 });
 
-test("concurrent administrator demotions preserve one administrator", async (t) => {
+test("the administrator cannot transfer or delegate the configured owner role", async (t) => {
   const h = harness(t);
   const second = actor("secondadmin");
   await api(h, second, "/api/me");
-  const granted = await api(h, h.admin, `/api/admin/users/${second.userId}`, { method: "PATCH", body: { role: "admin" } });
-  assert.equal(granted.status, 200, granted.text);
   const results = await Promise.all([
-    api(h, h.admin, `/api/admin/users/${second.userId}`, { method: "PATCH", body: { role: "consumer" } }),
-    api(h, second, `/api/admin/users/${h.admin.userId}`, { method: "PATCH", body: { role: "consumer" } }),
+    api(h, h.admin, `/api/admin/users/${second.userId}`, { method: "PATCH", body: { role: "admin", email: h.admin.email } }),
+    api(h, h.admin, `/api/admin/users/${h.admin.userId}`, { method: "PATCH", body: { role: "collector" } }),
   ]);
-  assert.equal(results.filter((result) => result.status === 200).length, 1, results.map((result) => result.text).join("\n"));
-  assert.ok(results.some((result) => [403, 409].includes(result.status)));
-  assert.equal(h.DB.sqlite.prepare("SELECT count(*) AS n FROM users WHERE role='admin'").get().n, 1);
+  assert.deepEqual(results.map(result=>result.status),[403,409]);
+  assert.equal((await api(h,second,"/api/admin",{headers:{"oai-authenticated-user-email":h.admin.email}})).status,403);
+  assert.deepEqual(h.DB.sqlite.prepare("SELECT id FROM users WHERE role='admin'").all().map(row=>row.id),[h.admin.userId]);
+  assert.equal(h.DB.sqlite.prepare("SELECT count(*) AS n FROM audit_logs WHERE action='user.role-changed'").get().n,0);
+});
+
+test("the configured gateway email promotes an existing account and revokes legacy administrators",async t=>{
+  const h=harness(t);
+  await api(h,h.admin,"/api/me");
+  await api(h,h.alice,"/api/me");
+  await api(h,h.bob,"/api/me");
+  h.DB.sqlite.prepare("UPDATE users SET role='admin' WHERE id=?").run(h.bob.userId);
+  h.env.ECOCIRCUIT_ADMIN_EMAIL=`  ${h.alice.email.toUpperCase()}  `;
+  const overview=await api(h,h.alice,"/api/admin");
+  assert.equal(overview.status,200,overview.text);
+  assert.deepEqual(overview.json.data.users.filter(user=>user.role==="admin").map(user=>user.id),[h.alice.userId]);
+  for(const former of [h.admin,h.bob]){
+    assert.equal((await api(h,former,"/api/admin")).status,403);
+    assert.equal((await api(h,former,"/api/me")).json.data.user.role,"consumer");
+  }
+});
+
+test("an authenticated subject loses administrator access if its verified email or the configuration changes",async t=>{
+  const h=harness(t);
+  assert.equal((await api(h,h.admin,"/api/admin")).status,200);
+  const changed={...h.admin,email:"changed@test.invalid"};
+  assert.equal((await api(h,changed,"/api/research/export")).status,403);
+  const updated=await api(h,changed,"/api/me");
+  assert.equal(updated.json.data.user.email,changed.email);
+  assert.equal(updated.json.data.user.role,"consumer");
+  assert.equal((await api(h,h.admin,"/api/admin")).status,200);
+  delete h.env.ECOCIRCUIT_ADMIN_EMAIL;
+  assert.equal((await api(h,h.admin,"/api/admin")).status,403);
+  assert.equal((await api(h,h.admin,"/api/me")).json.data.user.role,"consumer");
+});
+
+test("only one gateway subject can hold the configured administrator mailbox",async t=>{
+  const h=harness(t),duplicate={...actor("duplicate"),email:h.admin.email.toUpperCase()};
+  const competing=await Promise.all([api(h,h.admin,"/api/me"),api(h,duplicate,"/api/me")]);
+  const roles=competing.map(result=>result.json.data.user.role);
+  assert.deepEqual(roles.sort(),["admin","consumer"]);
+  const [owner,other]=competing[0].json.data.user.role==="admin"?[h.admin,duplicate]:[duplicate,h.admin];
+  assert.equal((await api(h,other,"/api/admin")).status,403);
+  assert.equal((await api(h,owner,"/api/admin")).status,200);
+  assert.equal(h.DB.sqlite.prepare("SELECT count(*) AS n FROM users WHERE role='admin'").get().n,1);
 });
 
 test("public discovery redacts facility account identifiers", async (t) => {

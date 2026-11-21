@@ -2,7 +2,7 @@ ECOCIRCUIT — WINDOWS PORTABLE EDITION
 Closing the Loop. Building a Sustainable Future.
 
 This local edition runs the compiled EcoCircuit application, database, private
-photo storage, and offline demonstration sign-in on this computer. It does not
+photo storage, and offline owner sign-in on this computer. It does not
 publish a website or require a Cloudflare/ChatGPT account for local use.
 
 REQUIREMENTS
@@ -30,7 +30,9 @@ ordinary application use should run from a writable folder without elevation.
 START AND STOP
 
 1. Extract the complete EcoCircuit-Portable folder.
-2. Double-click Start-EcoCircuit.bat.
+2. Double-click Start-EcoCircuit.bat. On first start, enter your owner email in
+   its console and choose a password of 12 to 256 characters. Enter the password
+   again to confirm. The console hides password characters.
 3. Keep its console open while working. The application initializes only missing
    local state/migrations, prints its actual READY address, and opens a browser
    after successful startup. The default address is http://127.0.0.1:4317.
@@ -56,14 +58,39 @@ It belongs to the browser origin (address and port), independently of the local
 database and live/demo datasets. Another browser, port, or computer may start
 in Light; copying or restoring the database does not transfer this preference.
 
+TRACKING AND QR LABELS
+
+Open a submission and expand its traceability controls to view its batch code,
+identify individual devices, inspect its journey, and print labels. The Track a
+device page accepts a tracking link or the 64-character token from a scanner.
+Each new batch starts with public sharing off. Enabling sharing exposes limited
+milestones. Personnel, inspection notes, private evidence and serial numbers
+remain available only to authorized users.
+
+Keep the same local port to reuse printed links. A phone opening a localhost QR
+link looks on the phone itself. Open local labels on the computer running this
+copy, or paste the token into its tracking page. A reachable deployment with
+the same records is required for a shared network scanning workflow.
+
 LOCAL ACCOUNT AND DATA
 
-Open Sign in/Continue in the application. This portable edition establishes an
-explicit local administrator: admin@ecocircuit.local (Local administrator).
-There is no remote sign-in or private production password in the package.
-This fixed offline identity is for local demonstration/inspection, not a safe
-authentication model for a public service. Hosted production authentication is
-a separate integration and is not bypassed by this local wrapper.
+Open Sign in/Continue and enter the email and password you chose in the local
+console. One owner account controls this installation. Both live and simulated
+demo data require owner sign-in for administrative actions. Five failed attempts
+within five minutes temporarily limit further sign-in attempts. A successful
+session lasts up to 12 hours. Sign out when sharing the browser.
+
+The ZIP ships without an owner email or password. The console creates
+data/owner.json containing the configured email and a salted scrypt password
+verifier. Choose a private folder under your Windows account and limit access
+to your installation, backups and records. Keep your password in a password
+manager. A person with access to the installation files can copy or modify
+its database and owner configuration. The portable copy runs offline and has
+no email verification or password-reset service.
+
+On upgrade from an earlier passwordless edition, the first start prompts you
+to configure the owner. Existing records keep their stable local account ID.
+Earlier browser sessions must sign in with the newly configured credentials.
 
 Normal records initially live under data/live. A restore-as-new can select a
 dated data/restored-live-* directory without erasing the original; selection is
@@ -77,7 +104,8 @@ are created. No fictional partners or recovery totals are preloaded into live.
 SEPARATE SIMULATED DEMONSTRATION
 
 Stop EcoCircuit before changing datasets.
-1. Run Initialize-Demo.bat explicitly to prepare the separate simulated dataset.
+1. Run Initialize-Demo.bat explicitly and enter the installation owner's email
+   and password in its console to prepare the separate simulated dataset.
 2. Run Use-Demo-Data.bat, then Start-EcoCircuit.bat.
 3. To return, stop the application, run Use-Live-Data.bat, and start again.
 
@@ -90,6 +118,12 @@ BACKUP AND RESTORE
 Stop the application first. Backup-EcoCircuit.bat backs up the selected dataset
 under the backups folder and prints its location. Keep backups private: they may contain addresses,
 photos, local session keys, and other data entered on this computer.
+
+Dataset backups contain business data for one dataset. Store data/owner.json
+separately in your private backup if you intend to move the whole installation.
+A dataset restored into a fresh extraction uses that extraction’s owner login.
+Sign in again there. Whoever receives a copy of the actual database can read it,
+so distribute the clean release ZIP when another person needs their own copy.
 
 Advanced commands from this extracted folder (Command Prompt):
   runtime\node\node.exe runtime\cli.mjs backup --root . --dataset live

@@ -5,7 +5,7 @@ import {startPortable} from "./server.mjs";
 import {withOperationLock} from "./locks.mjs";
 
 /** Explicit synthetic dataset; every business record is created through the real API. */
-export async function initializeDemo({root,appRoot}={}){
+export async function initializeDemo({root,appRoot,credentials}={}){
   return withOperationLock(root,async operationLock=>{
   const selection=await requireStopped(root,{operationLock}),directory=await ensureDataset(selection.root,"demo",{allowDemoInitialization:true,directoryName:selection.directories.demo}),seedPath=join(directory,"demo-seed.json"),prior=await readJson(seedPath,null);
   if(prior?.status==="complete")return {alreadyInitialized:true,dataset:"demo"};
@@ -13,8 +13,9 @@ export async function initializeDemo({root,appRoot}={}){
   let runtime;
   try{
     runtime=await startPortable({root:selection.root,appRoot,port:0,dataset:"demo",allowDemoInitialization:true,operationLock});
+    if(!credentials)throw new Error("Sign in with the configured installation owner to initialize demo data.");
+    const login=await fetch(runtime.url+"/signin-with-chatgpt",{method:"POST",headers:{Origin:runtime.url},body:new URLSearchParams(credentials),redirect:"manual"}),cookie=login.headers.get("set-cookie")?.split(";")[0];if(login.status!==303||!cookie)throw new Error("Owner sign-in failed. Run Initialize-Demo again with your installation credentials.");
     await writeJson(seedPath,{status:"initializing",simulated:true,startedAt:new Date().toISOString()});
-    const login=await fetch(runtime.url+"/signin-with-chatgpt?return_to=/",{redirect:"manual"}),cookie=login.headers.get("set-cookie")?.split(";")[0];if(login.status!==303||!cookie)throw new Error("Local demo sign-in could not start.");
     async function api(path,body,method=body===undefined?"GET":"POST"){
       const response=await fetch(runtime.url+path,{method,headers:{Cookie:cookie,Origin:runtime.url,...(body!==undefined?{"Content-Type":"application/json"}:{})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
       const result=await response.json();if(!response.ok||!result||!("data"in result))throw new Error(`Demo workflow could not complete: ${result?.error?.message??response.status}`);return result.data;
@@ -40,6 +41,7 @@ export async function initializeDemo({root,appRoot}={}){
     const dashboard=await api("/api/dashboard");
     if(dashboard.metrics.submitted!==5||dashboard.metrics.completed!==1||Math.abs(dashboard.metrics.processedKg-4.8)>0.0001)throw new Error("Demo aggregate verification failed; records were preserved for inspection.");
     await writeJson(seedPath,{status:"complete",simulated:true,version:"0.1.0",completedAt:new Date().toISOString(),submissionIds:ids});
+    await fetch(runtime.url+"/signout-with-chatgpt",{headers:{Cookie:cookie,Origin:runtime.url},redirect:"manual"});
     return {alreadyInitialized:false,dataset:"demo",submissions:ids.length};
   }finally{await runtime?.close();}});
 }

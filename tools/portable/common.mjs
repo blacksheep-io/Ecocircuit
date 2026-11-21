@@ -5,7 +5,6 @@ import {dirname,resolve,relative,isAbsolute,join,sep} from "node:path";
 export const APP_ID="ecocircuit";
 export const VERSION="0.1.0";
 export const DEFAULT_PORT=4317;
-export const LOCAL_USER={id:"portable_admin",email:"admin@ecocircuit.local",name:"Local administrator"};
 export const COOKIE_NAME="ecocircuit_portable_session";
 export const randomToken=()=>randomBytes(32).toString("hex");
 export function inside(parent,child){const result=resolve(child),rel=relative(resolve(parent),result);if(rel===".."||rel.startsWith(".."+sep)||isAbsolute(rel))throw new Error("A portable path leaves its allowed directory.");return result;}

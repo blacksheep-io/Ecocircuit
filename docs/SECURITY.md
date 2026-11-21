@@ -4,17 +4,17 @@ This describes implemented design intentions and release checks; it is not an in
 
 ## Trust boundaries
 
-The production application must be reached through Sites dispatch, which authenticates visitors and injects identity. Directly trusting client-supplied `oai-authenticated-user-*` headers on an unprotected alternative deployment would permit impersonation. Preserve the starter integration and configure an equivalent trusted proxy if hosting elsewhere.
+Keep the Worker behind its trusted gateway. The gateway authenticates the session, discards incoming identity headers and supplies the account ID and principal email. The API accepts its identity from the gateway. A public Worker endpoint that reads caller-supplied `oai-authenticated-user-*` headers would permit impersonation.
 
-Local portable development offers one loopback-only mock account through the starter sign-in route. This is a development convenience, not a second production authentication provider. There are no app-managed passwords, reset tokens, or email-verification codes. Password recovery and account security remain with the identity provider.
+The Sites development server offers a loopback-only mock account. The Windows portable release uses a password-protected local owner account. In the hosted member gateway, the registration email stays private to the sign-in service. The application receives a generated member identifier. The gateway reserves the owner's configured address separately.
 
 ## Authorization
 
-- Newly mapped identities receive consumer privileges. `ECOCIRCUIT_ADMIN_EMAIL` is an explicit bootstrap allowlist; the first visitor does not become administrator.
+- New members receive consumer privileges. On every authenticated request the API checks the trusted identity against `ECOCIRCUIT_ADMIN_EMAIL`. A single matching gateway account can hold the administrator role. Updating the configuration allows an existing account to become owner and revokes administrator access from the former owner. Leaving the setting empty disables administrator access.
 - Role checks occur on the server. Private request access also checks ownership or an authorized organization assignment.
 - Organization approval is required before operational participation. Directory approval means platform review, not government licensing.
 - User roles cannot be selected through profile input. Notification read mutations are owner-scoped. Administrative and research access require explicit permissions.
-- Role/approval changes repeat mutable preconditions in their writes, including active-work checks and preservation of an administrator. Regression tests cover competing assignment, suspension, demotion, and stale-approval operations.
+- The owner can change consumer and operator roles. The role editor cannot grant administrator access or demote the owner. Role and approval writes recheck active work and role preconditions. Regression tests cover competing assignments, suspension, demotion, stale approvals and ownership changes.
 - Category/article writes require administrator authorization. Public article queries exclude drafts, including unpublished overrides of built-in guides. Source links require HTTPS without embedded credentials; article bodies are rendered as text rather than injected HTML. Publication is an administrator visibility decision, not an independent content-accuracy review.
 
 ## Input and storage controls

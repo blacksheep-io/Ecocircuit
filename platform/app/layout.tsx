@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 import "./theme.css";
 import "./theme-control.css";
+import "./traceability.css";
 import {ThemeProvider} from "../components/theme-provider";
 import {buildThemeBootstrap} from "../lib/theme-preference";
 

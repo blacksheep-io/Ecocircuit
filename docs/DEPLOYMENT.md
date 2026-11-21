@@ -31,12 +31,14 @@ Open the printed loopback URL, normally `http://localhost:5173`. The portable st
 | --- | --- | --- |
 | `d1: "DB"` | `platform/.openai/hosting.json` | Required relational storage binding. |
 | `r2: "BUCKET"` | Hosting manifest | Private submission-image storage. |
-| `ECOCIRCUIT_ADMIN_EMAIL` | Ignored local variables / hosted runtime variables | Exact trusted email permitted to bootstrap administrator access. |
+| `ECOCIRCUIT_ADMIN_EMAIL` | Server runtime variables | Email identifying the single site owner. |
 | `project_id` | Manifest after registration | Exact opaque Sites ID; never invent one. |
 
 Keep variable files, local data, and keys untracked. Example files contain names without credentials. Configure hosted runtime values through Sites tools, never browser code or the manifest. The application requires no mail, maps, payments, or OpenAI API key.
 
-Configure `ECOCIRCUIT_ADMIN_EMAIL` before that identity's first application sign-in: bootstrap applies only when the user row is first created. Changing the variable does not elevate an existing consumer. Existing-account recovery requires a deliberate maintainer database operation or another administrator's authorized role change. The example file's `seedy@sites.test` value is the loopback development identity only and must never be copied as a production administrator setting.
+Set `ECOCIRCUIT_ADMIN_EMAIL` to the owner identity supplied by the trusted gateway. The API compares emails after trimming whitespace and converting to lowercase. A matching identity can become administrator even when its account already exists. Its gateway account ID stays associated with the role if another account presents the same email. An empty setting disables administrator access.
+
+To transfer ownership, update the server configuration and gateway credentials for the new owner, then restart or redeploy the affected runtime. The previous owner loses administrator access on their next authenticated request. When the new owner signs in, the API reconciles stored administrator roles. The People panel can change consumer and operator roles. Use the example identity from `.dev.vars.example` only in loopback development.
 
 Run `npm test`, `npm run typecheck`, `npm run lint`, and `npm run build`. TEST_RESULTS.md records actual results and scope. A local build does not prove live deployment.
 

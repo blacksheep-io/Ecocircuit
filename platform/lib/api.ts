@@ -1,7 +1,11 @@
 import { CATEGORIES, CATEGORY_NAMES, CONDITIONS, STATUSES } from "./contracts.ts";
 import type { User, Submission, Center, Assignment, Role, Dashboard, WasteCategory, ManagedArticle } from "./contracts.ts";
 import { articles as builtinArticles } from "../content/articles.ts";
+import { ApiError } from "./api-errors.ts";
+import {bodyJson,boundedBody} from "./request-body.ts";
+import {handleTraceability} from "./traceability.ts";
 
+/** Supplied by the server's authenticated gateway, including its verified email. */
 export type Identity = {userId:string;email:string;displayName:string;fullName?:string|null};
 type DbResult<T = Record<string,unknown>> = {results:T[];success?:boolean;meta?:{changes?:number}};
 export type Statement = {bind(...values:unknown[]):Statement;first<T = Record<string,unknown>>():Promise<T|null>;all<T = Record<string,unknown>>():Promise<DbResult<T>>;run():Promise<DbResult>};
@@ -20,7 +24,6 @@ type ArticleRow=Omit<ManagedArticle,"body"|"sources"|"published">&{body:string;s
 const WRITE_METHODS = new Set(["POST","PATCH","PUT","DELETE"]);
 const SECURITY_HEADERS = {"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin"};
 const roles:Role[] = ["consumer","collector","recycler","admin"];
-class ApiError extends Error {status:number;code:string;constructor(status:number,code:string,message:string){super(message);this.status=status;this.code=code;}}
 function fail(status:number,code:string,message:string):never {throw new ApiError(status,code,message);}
 function json(data:unknown,status=200){return Response.json({data},{status,headers:SECURITY_HEADERS});}
 function now(){return new Date().toISOString();}
@@ -32,8 +35,6 @@ function choice<T extends string>(body:Obj,key:string,values:readonly T[]):T {co
 function idValue(value:string){if(!/^[a-zA-Z0-9_-]{1,128}$/.test(value))fail(404,"NOT_FOUND","Record not found.");return value;}
 function booleanValue(body:Obj,key:string){const value=body[key];if(typeof value!=="boolean")fail(422,"VALIDATION",`${key} must be true or false.`);return value;}
 function slugValue(body:Obj,key:string,max=100){const value=stringValue(body,key,max,1);if(!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(value))fail(422,"VALIDATION",`${key} must use lowercase letters, digits, and single hyphens.`);return value;}
-async function boundedBody(request:Request,max:number):Promise<ArrayBuffer> {const n=Number(request.headers.get("content-length"));if(n>max)fail(413,"TOO_LARGE","Request exceeds the size limit.");if(!request.body)return new ArrayBuffer(0);const reader=request.body.getReader();const chunks:Uint8Array[]=[];let size=0;while(true){const {value,done}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();fail(413,"TOO_LARGE","Request exceeds the size limit.");}chunks.push(value);}const result=new Uint8Array(size);let offset=0;for(const chunk of chunks){result.set(chunk,offset);offset+=chunk.length;}return result.buffer;}
-async function bodyJson(request:Request):Promise<Obj> {if(!request.headers.get("content-type")?.startsWith("application/json"))fail(415,"CONTENT_TYPE","Use application/json.");let value:unknown;try{value=JSON.parse(new TextDecoder().decode(await boundedBody(request,65536)));}catch(e){if(e instanceof ApiError)throw e;fail(400,"INVALID_JSON","Request body is not valid JSON.");}if(!value||typeof value!=="object"||Array.isArray(value))fail(422,"VALIDATION","Expected a JSON object.");return value as Obj;}
 function publicSubmission(s:InternalSubmission):Submission {const publicFields:Submission&{version?:number;mutationToken?:string}={...s};delete publicFields.version;delete publicFields.mutationToken;return publicFields;}
 function centerRow(row:Center):Center {return {...row,categories:typeof row.categories==="string"?JSON.parse(row.categories):row.categories};}
 
@@ -45,7 +46,7 @@ export async function handleApi(request:Request,env:ApiEnv,identity:Identity|nul
     if(!env.DB)fail(503,"STORAGE_UNAVAILABLE","The database is unavailable. Apply the migrations and check the DB binding.");
     const api=new Api(request,env,identity,url);await api.initialize();return await api.route(path);
   } catch(error) {
-    if(error instanceof ApiError)return Response.json({error:{code:error.code,message:error.message}},{status:error.status,headers:SECURITY_HEADERS});
+    if(error instanceof ApiError)return Response.json({error:{code:error.code,message:error.message,...(error.fields?{fields:error.fields}:{})}},{status:error.status,headers:SECURITY_HEADERS});
     const message=error instanceof Error?error.message:String(error);
     if(/UNIQUE constraint failed|SQLITE_CONSTRAINT|constraint failed/i.test(message))return Response.json({error:{code:"CONFLICT",message:"This record changed or conflicts with an existing operation. Refresh and try again."}},{status:409,headers:SECURITY_HEADERS});
     console.error("EcoCircuit API failure",{type:error instanceof Error?error.name:"unknown"});return Response.json({error:{code:"INTERNAL",message:"The request could not be completed. Please try again."}},{status:500,headers:SECURITY_HEADERS});
@@ -69,13 +70,42 @@ class Api {
   noticeAfterChange(userId:string,title:string,message:string,submissionId:string|null=null){return this.stmt("INSERT INTO notifications (id,user_id,title,message,submission_id,created_at) SELECT ?,?,?,?,?,? WHERE changes()>0",uuid(),userId,title,message,submissionId,now());}
   async initialize(){
     if(!this.identity)return;
-    const stamp=now(),configured=this.env.ECOCIRCUIT_ADMIN_EMAIL?.trim().toLowerCase();const bootstrap=Boolean(configured&&this.identity.email.toLowerCase()===configured);
-    await this.stmt("INSERT INTO users (id,email,name,role,created_at,updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",this.identity.userId,this.identity.email,this.identity.displayName.slice(0,100),bootstrap?"admin":"consumer",stamp,stamp).run();
-    this.user=await this.first<User>(`SELECT ${USER} FROM users WHERE id=?`,this.identity.userId);
+    const {userId,displayName}=this.identity,stamp=now();
+    const email=this.identity.email.trim().toLowerCase();
+    const configured=this.env.ECOCIRCUIT_ADMIN_EMAIL?.trim().toLowerCase();
+    const isOwner=Boolean(configured && email===configured);
+    // The provider subject owns the account. Another subject reporting the same
+    // verified mailbox cannot displace the current administrator.
+    const initialRole=isOwner
+      ? "CASE WHEN EXISTS (SELECT 1 FROM users WHERE role='admin' AND id<>?) THEN 'consumer' ELSE 'admin' END"
+      : "'consumer'";
+    const synchronize=this.stmt(`INSERT INTO users (id,email,name,role,created_at,updated_at)
+      VALUES (?,?,?,${initialRole},?,?)
+      ON CONFLICT(id) DO UPDATE SET email=excluded.email,
+        role=CASE WHEN users.role='admin' OR excluded.role='admin' THEN excluded.role ELSE users.role END,
+        updated_at=excluded.updated_at
+      WHERE users.email<>excluded.email OR (users.role='admin')<>(excluded.role='admin')`,
+      userId,email,displayName.slice(0,100),...(isOwner?[userId]:[]),stamp,stamp);
+    if(isOwner){
+      // Reconcile roles from older releases or an ownership configuration change
+      // before granting the verified account access. Both writes commit together.
+      await this.db.batch([
+        this.stmt(`UPDATE users SET role='consumer',updated_at=? WHERE role='admin' AND id NOT IN
+          (SELECT id FROM users WHERE role='admin' AND lower(trim(email))=? ORDER BY created_at,id LIMIT 1)`,
+          stamp,email),
+        synchronize,
+      ]);
+    }else{
+      await synchronize.run();
+    }
+    this.user=await this.first<User>(`SELECT ${USER} FROM users WHERE id=?`,userId);
+    if(this.user?.role==="admin"&&!isOwner)this.user={...this.user,role:"consumer"};
     if(WRITE_METHODS.has(this.request.method)){const window=Math.floor(Date.now()/60000),key=this.identity.userId;const rate=await this.first<{count:number}>("INSERT INTO rate_limits (key,window,count) VALUES (?,?,1) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN window=excluded.window THEN count+1 ELSE 1 END,window=excluded.window RETURNING count",key,window);if(rate&&rate.count>40)fail(429,"RATE_LIMIT","Too many changes. Please wait a minute and try again.");}
   }
   async route(path:string):Promise<Response> {
     const method=this.request.method;
+    const traced=await handleTraceability({request:this.request,url:this.url,db:this.db,bucket:this.env.BUCKET,user:this.user,authorizeSubmission:async id=>publicSubmission(await this.submission(id))},path);
+    if(traced)return traced;
     if(path==="/api/me"){if(method==="GET")return json({user:this.user});if(method==="PATCH")return this.updateProfile();}
     if(path==="/api/dashboard"&&method==="GET"){this.actor();return json(await this.dashboard(false));}
     if(path==="/api/impact"&&method==="GET")return json(await this.dashboard(true));
@@ -162,7 +192,7 @@ class Api {
     return json({...existing,...value,id:articleId,updatedAt:stamp},id?200:201);
   }
   async updateProfile(){const user=this.actor(),body=await bodyJson(this.request);const name=stringValue(body,"name",100,2),phone=optionalText(body,"phone",30),district=optionalText(body,"district",80);await this.db.batch([this.stmt("UPDATE users SET name=?,phone=?,district=?,updated_at=? WHERE id=?",name,phone,district,now(),user.id),this.audit("profile.updated","user",user.id)]);return json({user:await this.first<User>(`SELECT ${USER} FROM users WHERE id=?`,user.id)});}
-  visibility(alias="s"):{sql:string;values:unknown[]} {const user=this.actor();if(user.role==="admin")return {sql:"1=1",values:[]};if(user.role==="consumer")return {sql:`${alias}.user_id=?`,values:[user.id]};return {sql:`(${alias}.user_id=? OR EXISTS (SELECT 1 FROM assignments av JOIN centers cv ON cv.id=av.center_id WHERE av.submission_id=${alias}.id AND cv.owner_id=? AND cv.status='approved'))`,values:[user.id,user.id]};}
+  visibility(alias="s"):{sql:string;values:unknown[]} {const user=this.actor();if(user.role==="admin")return {sql:"1=1",values:[]};if(user.role==="consumer")return {sql:`${alias}.user_id=?`,values:[user.id]};return {sql:`(${alias}.user_id=? OR EXISTS (SELECT 1 FROM assignments av JOIN centers cv ON cv.id=av.center_id WHERE av.submission_id=${alias}.id AND av.status<>'rejected' AND cv.owner_id=? AND cv.status='approved'))`,values:[user.id,user.id]};}
   async submission(id:string):Promise<InternalSubmission>{const v=this.visibility();const s=await this.first<InternalSubmission>(`SELECT ${SUBMISSION} FROM submissions s WHERE s.id=? AND ${v.sql}`,id,...v.values);if(!s)fail(404,"NOT_FOUND","Submission not found.");return s;}
   async listSubmissions(){const v=this.visibility(),where=[v.sql],values=[...v.values];const search=(this.url.searchParams.get("search")||"").slice(0,100),status=this.url.searchParams.get("status");if(search){where.push("(s.title LIKE ? ESCAPE '\\' OR s.id LIKE ? ESCAPE '\\')");const escaped=search.replace(/[\\%_]/g,"\\$&");values.push(`%${escaped}%`,`%${escaped}%`);}if(status){if(!STATUSES.includes(status as typeof STATUSES[number]))fail(422,"VALIDATION","Unknown status filter.");where.push("s.status=?");values.push(status);}const page=Math.max(1,Math.min(10000,Number(this.url.searchParams.get("page"))||1)),limit=Math.max(1,Math.min(100,Number(this.url.searchParams.get("limit"))||20));if(!Number.isInteger(page)||!Number.isInteger(limit))fail(422,"VALIDATION","Pagination requires integers.");const total=await this.first<{total:number}>(`SELECT count(*) AS total FROM submissions s WHERE ${where.join(" AND ")}`,...values);const rows=await this.all<InternalSubmission>(`SELECT ${SUBMISSION},(SELECT count(*) FROM submission_images im WHERE im.submission_id=s.id) AS imageCount FROM submissions s WHERE ${where.join(" AND ")} ORDER BY s.created_at DESC,s.id LIMIT ? OFFSET ?`,...values,limit,(page-1)*limit);return json({items:rows.map(publicSubmission),total:total?.total||0,page,limit});}
   async createSubmission(){
@@ -178,7 +208,12 @@ class Api {
     return json(publicSubmission(await this.submission(id)),201);
   }
   async detail(id:string){const s=await this.submission(id);const assignments=await this.all<Assignment>(`SELECT ${ASSIGNMENT} FROM assignments a JOIN submissions s ON s.id=a.submission_id JOIN centers c ON c.id=a.center_id WHERE s.id=? ORDER BY a.created_at`,id);const processing=await this.first(`SELECT ${PROCESSING} FROM processing_records WHERE submission_id=?`,id);const images=await this.all<{id:string}>("SELECT id FROM submission_images WHERE submission_id=? ORDER BY slot",id);return json({submission:publicSubmission(s),assignments,processing,images:images.map(i=>({id:i.id,url:`/api/images/${i.id}`}))});}
-  async transition(s:InternalSubmission,status:string,action:string,extras?:((token:string)=>Statement[]),guard:{sql:string;values:unknown[]}={sql:"1=1",values:[]}){const token=uuid(),additional=extras?extras(token):[];const result=await this.db.batch([this.stmt(`UPDATE submissions SET status=?,version=version+1,mutation_token=?,updated_at=? WHERE id=? AND version=? AND status=? AND (${guard.sql})`,status,token,now(),s.id,s.version,s.status,...guard.values),...additional,this.guardedAudit(token,action,s.id),this.guardedNotice(token,s.userId,"Request updated",`${s.title}: ${status}.`,s.id)]);if(!result[0].meta?.changes)fail(409,"CONFLICT","This request or facility changed. Refresh and try again.");return publicSubmission(await this.submission(s.id));}
+  async transition(s:InternalSubmission,status:string,action:string,extras?:((token:string)=>Statement[]),guard:{sql:string;values:unknown[]}={sql:"1=1",values:[]}){const token=uuid(),additional=extras?extras(token):[];const result=await this.db.batch([this.stmt(`UPDATE submissions SET status=?,version=version+1,mutation_token=?,updated_at=? WHERE id=? AND version=? AND status=? AND (${guard.sql})`,status,token,now(),s.id,s.version,s.status,...guard.values),...additional,this.guardedAudit(token,action,s.id),this.guardedNotice(token,s.userId,"Request updated",`${s.title}: ${status}.`,s.id)]);if(!result[0].meta?.changes)fail(409,"CONFLICT","This request or facility changed. Refresh and try again.");
+    // The caller already authorized s before the guarded mutation. Rejection
+    // revokes an operator's future reads, but must still return this write's
+    // successful result rather than failing its post-commit visibility check.
+    return publicSubmission((await this.first<InternalSubmission>(`SELECT ${SUBMISSION} FROM submissions s WHERE s.id=?`,s.id))!);
+  }
   async cancel(id:string){const body=await bodyJson(this.request);choice(body,"action",["cancel"]);const s=await this.submission(id);if(s.userId!==this.actor().id&&this.user?.role!=="admin")fail(403,"FORBIDDEN","Only the owner or administrator can cancel this request.");if(!["submitted","assigned"].includes(s.status))fail(409,"INVALID_STATE","Only requests awaiting collection can be cancelled.");return json(await this.transition(s,"cancelled","submission.cancelled",token=>[this.stmt("UPDATE assignments SET status='rejected',note='Request cancelled',updated_at=? WHERE submission_id=? AND status IN ('pending','accepted') AND EXISTS (SELECT 1 FROM submissions WHERE mutation_token=?)",now(),id,token)]));}
   async listCenters(){const values:unknown[]=[],where:string[]=[];if(this.user?.role==="admin")where.push("1=1");else if(this.user){where.push("(status='approved' OR owner_id=?)");values.push(this.user.id);}else where.push("status='approved'");const district=this.url.searchParams.get("district"),kind=this.url.searchParams.get("kind");if(district){where.push("district LIKE ?");values.push(`%${district.slice(0,80).replace(/[%_]/g,"")}%`);}if(kind){if(!["collection","recycling"].includes(kind))fail(422,"VALIDATION","Unknown center kind.");where.push("kind=?");values.push(kind);}const centers=await this.all<Center>(`SELECT ${CENTER} FROM centers WHERE ${where.join(" AND ")} ORDER BY name LIMIT 200`,...values);return json(centers.map(row=>{const center=centerRow(row);return this.user?.role==="admin"||center.ownerId===this.user?.id?center:{...center,ownerId:""};}));}
   async createCenter(){
@@ -190,13 +225,13 @@ class Api {
     if((user.role==="collector"&&kind!=="collection")||(user.role==="recycler"&&kind!=="recycling"))fail(409,"ROLE_CONFLICT","Your account operates another kind of facility. Ask an administrator to review your role.");
     const pending=await this.first<{n:number}>("SELECT count(*) AS n FROM centers WHERE owner_id=? AND status='pending'",user.id);if((pending?.n||0)>=3)fail(409,"APPLICATION_LIMIT","You already have three pending applications.");
     const id=uuid(),stamp=now(),result=await this.db.batch([
-      this.stmt(`INSERT INTO centers (id,owner_id,name,kind,district,address,phone,email,hours,categories,capacity_kg,status,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,'pending',?,? WHERE ${guards.map(guard=>`(${guard.sql})`).join(" AND ")}`,id,user.id,name,kind,district,address,phone,email,hours,JSON.stringify(accepted),capacity,stamp,stamp,...guards.flatMap(guard=>guard.values)),
+      this.stmt(`INSERT INTO centers (id,owner_id,name,kind,district,address,phone,email,hours,categories,capacity_kg,status,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,'pending',?,? WHERE ${guards.map(guard=>`(${guard.sql})`).join(" AND ")} AND (SELECT count(*) FROM centers WHERE owner_id=? AND status='pending')<3`,id,user.id,name,kind,district,address,phone,email,hours,JSON.stringify(accepted),capacity,stamp,stamp,...guards.flatMap(guard=>guard.values),user.id),
       this.auditAfterChange("center.applied","center",id),this.noticeAfterChange(user.id,"Facility application received",`${name} is awaiting administrator review.`),
     ]);
-    if(!result[0].meta?.changes)fail(409,"CONFLICT","An accepted category changed. Refresh and try again.");
+    if(!result[0].meta?.changes){const current=await this.first<{n:number}>("SELECT count(*) AS n FROM centers WHERE owner_id=? AND status='pending'",user.id);if((current?.n||0)>=3)fail(409,"APPLICATION_LIMIT","You already have three pending applications.");fail(409,"CONFLICT","An accepted category changed. Refresh and try again.");}
     return json(centerRow((await this.first<Center>(`SELECT ${CENTER} FROM centers WHERE id=?`,id))!),201);
   }
-  async listAssignments(){const user=this.actor("collector","recycler","admin");const rows=await this.all<Assignment>(`SELECT ${ASSIGNMENT} FROM assignments a JOIN submissions s ON s.id=a.submission_id JOIN centers c ON c.id=a.center_id ${user.role==="admin"?"":"WHERE c.owner_id=? AND c.status='approved'"} ORDER BY a.created_at DESC LIMIT 200`,...(user.role==="admin"?[]:[user.id]));return json(rows);}
+  async listAssignments(){const user=this.actor("collector","recycler","admin");const rows=await this.all<Assignment>(`SELECT ${ASSIGNMENT} FROM assignments a JOIN submissions s ON s.id=a.submission_id JOIN centers c ON c.id=a.center_id ${user.role==="admin"?"":"WHERE c.owner_id=? AND c.status='approved' AND a.status<>'rejected'"} ORDER BY a.created_at DESC LIMIT 200`,...(user.role==="admin"?[]:[user.id]));return json(rows);}
   async assign(){
     this.actor("admin");const body=await bodyJson(this.request),submissionId=stringValue(body,"submissionId",128,1),centerId=stringValue(body,"centerId",128,1),stage=choice(body,"stage",["collection","recycling"]),note=optionalText(body,"note",1000);
     const s=await this.submission(submissionId),center=await this.first<Center>(`SELECT ${CENTER} FROM centers WHERE id=? AND status='approved'`,centerId);
@@ -210,7 +245,7 @@ class Api {
     ],{sql:"EXISTS (SELECT 1 FROM centers c JOIN users u ON u.id=c.owner_id WHERE c.id=? AND c.status='approved' AND c.kind=? AND u.role IN (?,'admin'))",values:[centerId,stage,operatorRole]});
     return json(await this.first(`SELECT ${ASSIGNMENT} FROM assignments a JOIN submissions s ON s.id=a.submission_id JOIN centers c ON c.id=a.center_id WHERE a.id=?`,id),201);
   }
-  async getAssignment(id:string){const a=await this.first<Assignment&{centerOwnerId:string;centerStatus:string}>(`SELECT ${ASSIGNMENT} FROM assignments a JOIN submissions s ON s.id=a.submission_id JOIN centers c ON c.id=a.center_id WHERE a.id=?`,id);const user=this.actor("collector","recycler","admin");if(!a||(user.role!=="admin"&&(a.centerOwnerId!==user.id||a.centerStatus!=="approved")))fail(404,"NOT_FOUND","Assignment not found.");if(user.role!=="admin"&&((a.stage==="collection"&&user.role!=="collector")||(a.stage==="recycling"&&user.role!=="recycler")))fail(403,"FORBIDDEN","Your role does not permit this stage.");return a;}
+  async getAssignment(id:string){const a=await this.first<Assignment&{centerOwnerId:string;centerStatus:string}>(`SELECT ${ASSIGNMENT} FROM assignments a JOIN submissions s ON s.id=a.submission_id JOIN centers c ON c.id=a.center_id WHERE a.id=?`,id);const user=this.actor("collector","recycler","admin");if(!a||(user.role!=="admin"&&(a.centerOwnerId!==user.id||a.centerStatus!=="approved"||a.status==="rejected")))fail(404,"NOT_FOUND","Assignment not found.");if(user.role!=="admin"&&((a.stage==="collection"&&user.role!=="collector")||(a.stage==="recycling"&&user.role!=="recycler")))fail(403,"FORBIDDEN","Your role does not permit this stage.");return a;}
   async assignmentAction(id:string){const body=await bodyJson(this.request),action=choice(body,"action",["accept","reject","collect","start-processing"]),note=optionalText(body,"note",1000);const a=await this.getAssignment(id),s=await this.submission(a.submissionId);let assignmentStatus:string,status:string=s.status;
     if(action==="accept"||action==="reject"){if(a.status!=="pending"||!((a.stage==="collection"&&s.status==="assigned")||(a.stage==="recycling"&&s.status==="collected")))fail(409,"INVALID_STATE","Only pending assignments can be accepted or rejected.");assignmentStatus=action==="accept"?"accepted":"rejected";if(action==="reject")status=a.stage==="collection"?"submitted":"collected";}
     else if(action==="collect"){if(a.stage!=="collection"||a.status!=="accepted"||s.status!=="assigned")fail(409,"INVALID_STATE","Accept the collection assignment before completing collection.");assignmentStatus="completed";status="collected";}
@@ -223,14 +258,21 @@ class Api {
   async admin(){this.actor("admin");const [users,centers,submissions,audit,counts]=await Promise.all([this.all<User>(`SELECT ${USER} FROM users ORDER BY created_at DESC LIMIT 200`),this.all<Center>(`SELECT ${CENTER} FROM centers ORDER BY created_at DESC LIMIT 200`),this.all<InternalSubmission>(`SELECT ${SUBMISSION} FROM submissions s ORDER BY s.created_at DESC LIMIT 200`),this.all("SELECT id,actor_id AS actorId,action,entity_type AS entityType,entity_id AS entityId,detail,created_at AS createdAt FROM audit_logs ORDER BY created_at DESC LIMIT 100"),this.first("SELECT (SELECT count(*) FROM users) AS users,(SELECT count(*) FROM centers WHERE status='pending') AS pendingCenters,(SELECT count(*) FROM submissions) AS submissions")]);return json({users,centers:centers.map(centerRow),submissions:submissions.map(publicSubmission),audit,counts});}
   async changeRole(id:string){
     const actor=this.actor("admin"),body=await bodyJson(this.request),role=choice(body,"role",roles),target=await this.first<User>(`SELECT ${USER} FROM users WHERE id=?`,id);
-    if(!target)fail(404,"NOT_FOUND","User not found.");if(target.id===actor.id&&role!=="admin")fail(409,"ADMIN_REQUIRED","An administrator cannot remove their own administrator role.");
-    if(role!=="admin"){const active=await this.first<{n:number}>("SELECT count(*) AS n FROM assignments a JOIN centers c ON c.id=a.center_id WHERE c.owner_id=? AND a.status IN ('pending','accepted')",id);if(active?.n&&role!==target.role)fail(409,"ACTIVE_ASSIGNMENTS","Reassign active work before changing this operator role.");}
+    if(!target)fail(404,"NOT_FOUND","User not found.");
+    if(role==="admin"&&id!==actor.id)fail(403,"ADMIN_RESERVED","Administrator access is reserved for the configured owner.");
+    if(id===actor.id&&role!=="admin")fail(409,"ADMIN_REQUIRED","The configured owner must remain the administrator.");
+    if(role===target.role)return json({user:target});
+    const active=await this.first<{n:number}>("SELECT count(*) AS n FROM assignments a JOIN centers c ON c.id=a.center_id WHERE c.owner_id=? AND a.status IN ('pending','accepted')",id);
+    if(active?.n)fail(409,"ACTIVE_ASSIGNMENTS","Reassign active work before changing this operator role.");
     const result=await this.db.batch([
-      this.stmt("UPDATE users SET role=?,updated_at=? WHERE id=? AND role=? AND (?='admin' OR ?=role OR NOT EXISTS (SELECT 1 FROM assignments a JOIN centers c ON c.id=a.center_id WHERE c.owner_id=users.id AND a.status IN ('pending','accepted'))) AND (?='admin' OR role<>'admin' OR (SELECT count(*) FROM users WHERE role='admin')>1)",role,now(),id,target.role,role,role,role),
+      this.stmt(`UPDATE users SET role=?,updated_at=? WHERE id=? AND role=? AND role<>'admin'
+        AND EXISTS (SELECT 1 FROM users owner WHERE owner.id=? AND owner.role='admin' AND owner.email=?)
+        AND NOT EXISTS (SELECT 1 FROM assignments a JOIN centers c ON c.id=a.center_id WHERE c.owner_id=users.id AND a.status IN ('pending','accepted'))`,
+        role,now(),id,target.role,actor.id,actor.email),
       this.auditAfterChange("user.role-changed","user",id,`${target.role} -> ${role}`),
       this.noticeAfterChange(id,"Account role updated",`An administrator set your role to ${role}.`),
     ]);
-    if(!result[0].meta?.changes)fail(409,"CONFLICT","This account changed, has active work, or is the last administrator. Refresh and try again.");
+    if(!result[0].meta?.changes)fail(409,"CONFLICT","The account, owner authorization or active assignments changed. Refresh and try again.");
     return json({user:await this.first<User>(`SELECT ${USER} FROM users WHERE id=?`,id)});
   }
   async reviewCenter(id:string){
@@ -261,6 +303,6 @@ class Api {
     this.all<{month:string;value:number}>(`SELECT substr(p.created_at,1,7) AS month,sum(p.measured_weight_kg) AS value FROM processing_records p JOIN submissions s ON s.id=p.submission_id WHERE ${v.sql} GROUP BY month`,...v.values),
   ]);const c=counts||{submitted:0,active:0,collected:0,completed:0},m=mass||{processedKg:0,reused:0,refurbished:0,reusedKg:0,refurbishedKg:0,recycledKg:0,disposedKg:0};const monthly=[];for(let i=5;i>=0;i--){const date=new Date();date.setUTCDate(1);date.setUTCMonth(date.getUTCMonth()-i);const month=date.toISOString().slice(0,7);monthly.push({month,submitted:submittedMonths.find(x=>x.month===month)?.value||0,collected:collectedMonths.find(x=>x.month===month)?.value||0,processedKg:processedMonths.find(x=>x.month===month)?.value||0});}return {metrics:{...c,collectedKg:m.processedKg,processedKg:m.processedKg,reused:m.reused,refurbished:m.refurbished,recycledKg:m.recycledKg,disposedKg:m.disposedKg,completionRate:c.submitted?Math.round(c.collected/c.submitted*1000)/10:0},monthly,categories,outcomes:[{outcome:"Reuse",weightKg:m.reusedKg},{outcome:"Refurbishment",weightKg:m.refurbishedKg},{outcome:"Material recovery",weightKg:m.recycledKg},{outcome:"Disposal",weightKg:m.disposedKg}],recentSubmissions:recent.map(publicSubmission)};}
   async exportData(){const data=await this.dashboard(true);const rows=["month,submitted_requests,collected_requests,measured_processed_kg",...data.monthly.map(r=>[r.month,r.submitted,r.collected,r.processedKg].join(","))];await this.audit("research.aggregate-exported","report","monthly").run();return new Response(rows.join("\r\n"),{headers:{...SECURITY_HEADERS,"Content-Type":"text/csv; charset=utf-8","Content-Disposition":"attachment; filename=ecocircuit-monthly-aggregates.csv"}});}
-  async upload(submissionId:string){const s=await this.submission(submissionId),user=this.actor();if(s.userId!==user.id)fail(403,"FORBIDDEN","Only the submission owner can upload photographs.");if(!["submitted","assigned"].includes(s.status))fail(409,"INVALID_STATE","Photos can only be added before collection.");if(!this.env.BUCKET)fail(503,"UPLOAD_UNAVAILABLE","Image storage is not configured.");const mime=this.request.headers.get("content-type")?.split(";")[0];if(!mime||!["image/jpeg","image/png","image/webp"].includes(mime))fail(415,"CONTENT_TYPE","Upload JPEG, PNG, or WebP images.");const buffer=await boundedBody(this.request,5*1024*1024),bytes=new Uint8Array(buffer);const png=bytes.length>=24&&[137,80,78,71,13,10,26,10].every((v,i)=>bytes[i]===v),jpeg=bytes.length>=12&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255,webp=bytes.length>=16&&String.fromCharCode(...bytes.slice(0,4))==="RIFF"&&String.fromCharCode(...bytes.slice(8,12))==="WEBP";if(!((mime==="image/png"&&png)||(mime==="image/jpeg"&&jpeg)||(mime==="image/webp"&&webp)))fail(422,"INVALID_IMAGE","The image signature does not match its declared file type.");const used=await this.all<{slot:number}>("SELECT slot FROM submission_images WHERE submission_id=?",s.id),slot=[0,1,2,3,4].find(n=>!used.some(x=>x.slot===n));if(slot===undefined)fail(409,"IMAGE_LIMIT","A submission may have at most five photographs.");const id=uuid(),key=`submissions/${s.id}/${id}`;await this.env.BUCKET.put(key,buffer,{httpMetadata:{contentType:mime},customMetadata:{ownerId:user.id}});try{const result=await this.db.batch([this.stmt("INSERT INTO submission_images (id,submission_id,slot,object_key,mime,size,created_at) SELECT ?,?,?,?,?,?,? FROM submissions WHERE id=? AND user_id=? AND status IN ('submitted','assigned')",id,s.id,slot,key,mime,bytes.length,now(),s.id,user.id),this.audit("submission.image-added","submission",s.id)]);if(!result[0].meta?.changes)fail(409,"CONFLICT","The request changed before the image could be saved.");}catch(e){await this.env.BUCKET.delete(key);throw e;}return json({id,url:`/api/images/${id}`},201);}
+  async upload(submissionId:string){const s=await this.submission(submissionId),user=this.actor();if(s.userId!==user.id)fail(403,"FORBIDDEN","Only the submission owner can upload photographs.");if(!["submitted","assigned"].includes(s.status))fail(409,"INVALID_STATE","Photos can only be added before collection.");if(!this.env.BUCKET)fail(503,"UPLOAD_UNAVAILABLE","Image storage is not configured.");const mime=this.request.headers.get("content-type")?.split(";")[0];if(!mime||!["image/jpeg","image/png","image/webp"].includes(mime))fail(415,"CONTENT_TYPE","Upload JPEG, PNG, or WebP images.");const buffer=await boundedBody(this.request,5*1024*1024),bytes=new Uint8Array(buffer);const png=bytes.length>=24&&[137,80,78,71,13,10,26,10].every((v,i)=>bytes[i]===v),jpeg=bytes.length>=12&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255,webp=bytes.length>=16&&String.fromCharCode(...bytes.slice(0,4))==="RIFF"&&String.fromCharCode(...bytes.slice(8,12))==="WEBP";if(!((mime==="image/png"&&png)||(mime==="image/jpeg"&&jpeg)||(mime==="image/webp"&&webp)))fail(422,"INVALID_IMAGE","The image signature does not match its declared file type.");const used=await this.all<{slot:number}>("SELECT slot FROM submission_images WHERE submission_id=?",s.id),slot=[0,1,2,3,4].find(n=>!used.some(x=>x.slot===n));if(slot===undefined)fail(409,"IMAGE_LIMIT","A submission may have at most five photographs.");const id=uuid(),key=`submissions/${s.id}/${id}`;await this.env.BUCKET.put(key,buffer,{httpMetadata:{contentType:mime},customMetadata:{ownerId:user.id}});try{const result=await this.db.batch([this.stmt("INSERT INTO submission_images (id,submission_id,slot,object_key,mime,size,created_at) SELECT ?,?,?,?,?,?,? FROM submissions WHERE id=? AND user_id=? AND status IN ('submitted','assigned')",id,s.id,slot,key,mime,bytes.length,now(),s.id,user.id),this.auditAfterChange("submission.image-added","submission",s.id)]);if(!result[0].meta?.changes)fail(409,"CONFLICT","The request changed before the image could be saved.");}catch(e){await this.env.BUCKET.delete(key);throw e;}return json({id,url:`/api/images/${id}`},201);}
   async image(id:string){const image=await this.first<{submissionId:string;objectKey:string;mime:string}>("SELECT submission_id AS submissionId,object_key AS objectKey,mime FROM submission_images WHERE id=?",id);if(!image)fail(404,"NOT_FOUND","Image not found.");await this.submission(image.submissionId);if(!this.env.BUCKET)fail(503,"UPLOAD_UNAVAILABLE","Image storage is not configured.");const object=await this.env.BUCKET.get(image.objectKey);if(!object)fail(404,"NOT_FOUND","Image not found.");return new Response(object.body,{headers:{...SECURITY_HEADERS,"Content-Type":image.mime,"Content-Security-Policy":"default-src 'none'; sandbox","Content-Disposition":"inline"}});}
 }

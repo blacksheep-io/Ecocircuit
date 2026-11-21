@@ -3,8 +3,9 @@ import {createRequire} from "node:module";
 import {readFile,readdir,open,unlink} from "node:fs/promises";
 import {resolve,join,dirname,relative} from "node:path";
 import {pathToFileURL} from "node:url";
-import {APP_ID,VERSION,DEFAULT_PORT,LOCAL_USER,randomToken,readJson,writeJson,inside,datasetName,safeReturn,ensureDataset,assertSafePath,ensurePortableDataRoot} from "./common.mjs";
+import {APP_ID,VERSION,DEFAULT_PORT,randomToken,readJson,writeJson,inside,datasetName,safeReturn,ensureDataset,assertSafePath,ensurePortableDataRoot} from "./common.mjs";
 import {createSessionStore} from "./sessions.mjs";
+import {OWNER_ID,readOwner,ownerAuthenticator,signInForm,signInPolicy} from "./owner.mjs";
 import {applyMigrations} from "./migrations.mjs";
 import {acquireOperationLock,validateOperationLock} from "./locks.mjs";
 
@@ -29,7 +30,7 @@ async function loadMiniflare(appRoot){
   return (await import(pathToFileURL(modulePath).href)).Miniflare;
 }
 async function compiledModules(directory){const modules=[];for(const entry of await readdir(directory,{withFileTypes:true})){const path=join(directory,entry.name);if(entry.isSymbolicLink())throw new Error("Compiled Worker modules must not contain symbolic links.");if(entry.isDirectory())modules.push(...await compiledModules(path));else if(/\.(?:m?js)$/.test(entry.name))modules.push({type:"ESModule",path});else if(entry.name.endsWith(".wasm"))modules.push({type:"CompiledWasm",path});}return modules;}
-async function incomingBody(request){let size=0;const chunks=[];for await(const chunk of request){size+=chunk.length;if(size>BODY_LIMIT){const error=new Error("Request exceeds the portable gateway limit.");error.status=413;throw error;}chunks.push(chunk);}return Buffer.concat(chunks);}
+async function incomingBody(request,limit=BODY_LIMIT){let size=0;const chunks=[];for await(const chunk of request){size+=chunk.length;if(size>limit){const error=new Error("Request exceeds the portable gateway limit.");error.status=413;throw error;}chunks.push(chunk);}return Buffer.concat(chunks);}
 function sendJson(response,status,data,headers={}){response.writeHead(status,{...SECURITY,"Content-Type":"application/json; charset=utf-8",...headers});response.end(JSON.stringify(data));}
 function cleanHeaders(raw){const headers=new Headers();for(const [name,value]of Object.entries(raw)){const lower=name.toLowerCase();if(value===undefined||["connection","transfer-encoding","content-length","cookie","authorization","forwarded","oai-sites-authorization","host"].includes(lower)||lower.startsWith("oai-authenticated-user-")||lower.startsWith("x-forwarded-")||lower.startsWith("cf-access-")||lower.startsWith("x-ecocircuit-")||lower.startsWith("mf-")||lower.startsWith("x-mf-"))continue;headers.set(name,Array.isArray(value)?value.join(", "):value);}return headers;}
 async function sendWebResponse(response,result){
@@ -56,20 +57,27 @@ export async function startPortable({root,appRoot,port=DEFAULT_PORT,dataset,allo
   let miniflare,httpServer,closePromise,resolveClosed;const closed=new Promise(resolveClose=>{resolveClosed=resolveClose;});
   async function close(){if(closePromise)return closePromise;closePromise=(async()=>{try{if(httpServer){const finished=new Promise(resolveClose=>httpServer.close(resolveClose));httpServer.closeIdleConnections?.();const deadline=setTimeout(()=>httpServer.closeAllConnections?.(),1000);deadline.unref();await finished;clearTimeout(deadline);}if(miniflare)await miniflare.dispose();}finally{await removeOwned(runStatePath,lock.instanceId,root);await removeOwned(lock.path,lock.instanceId,root);resolveClosed();}})();return closePromise;}
   try{
-    const directory=await ensureDataset(root,dataset,{allowDemoInitialization,directoryName:datasetDirectory}),sessions=await createSessionStore(directory),Miniflare=await loadMiniflare(appRoot);
+    const owner=await readOwner(root);
+    if(!owner)throw new Error("Set up an installation owner in the local Start-EcoCircuit console first.");
+    const authenticate=ownerAuthenticator(owner);
+    const directory=await ensureDataset(root,dataset,{allowDemoInitialization,directoryName:datasetDirectory}),sessions=await createSessionStore(directory,{ownerVerifier:owner.verifier}),Miniflare=await loadMiniflare(appRoot);
     const relativeEntry="./"+relative(serverDirectory,entry).replaceAll("\\","/");
     // This transport guard imports the exact release Worker without rewriting
     // any artifact. It also rejects direct calls to Miniflare's private socket.
     const guard=`import worker from ${JSON.stringify(relativeEntry)};export default {fetch(request,env,ctx){if(request.headers.get('x-ecocircuit-internal')!==env.__PORTABLE_GATEWAY_SECRET)return new Response('Not found',{status:404});return worker.fetch(request,env,ctx);}};`;
     onStage("Applying startup migrations");
     miniflare=new Miniflare({modules:true,script:"export default {fetch(){return new Response('Startup migrations');}};",host:"127.0.0.1",port:0,cf:false,compatibilityDate:config.compatibility_date,d1Databases:{DB:"ecocircuit-portable-db"},d1Persist:join(directory,"d1")});
-    await miniflare.ready;const migration=await applyMigrations(await miniflare.getD1Database("DB"),join(appRoot,"drizzle"));await miniflare.dispose();miniflare=undefined;onStage("Migrations applied");
+    await miniflare.ready;const db=await miniflare.getD1Database("DB"),migration=await applyMigrations(db,join(appRoot,"drizzle"));
+    // Keep the stable subject's requests, role history and profile when an older
+    // portable dataset is upgraded or restored into another installation.
+    await db.prepare("UPDATE users SET email=? WHERE id=? AND email<>?").bind(owner.email,OWNER_ID,owner.email).run();
+    await miniflare.dispose();miniflare=undefined;onStage("Migrations applied");
     onStage("Creating offline Worker runtime");
     const runtimeOptions={
       name:"ecocircuit-portable",modules:[{type:"ESModule",path:join(serverDirectory,"__portable_gateway__.mjs"),contents:guard},...await compiledModules(serverDirectory)],modulesRoot:serverDirectory,
       compatibilityDate:config.compatibility_date,compatibilityFlags:config.compatibility_flags??["nodejs_compat"],
       host:"127.0.0.1",port:0,cf:false,
-      bindings:{ECOCIRCUIT_ADMIN_EMAIL:LOCAL_USER.email,__PORTABLE_GATEWAY_SECRET:internalSecret},
+      bindings:{ECOCIRCUIT_ADMIN_EMAIL:owner.email,__PORTABLE_GATEWAY_SECRET:internalSecret},
       d1Databases:{DB:"ecocircuit-portable-db"},r2Buckets:{BUCKET:"ecocircuit-portable-images"},
       d1Persist:join(directory,"d1"),r2Persist:join(directory,"r2"),
       outboundService:{network:{allow:[]}},
@@ -94,13 +102,27 @@ export async function startPortable({root,appRoot,port=DEFAULT_PORT,dataset,allo
         }
         if(url.pathname.startsWith("/__ecocircuit/")){sendJson(response,404,{error:"Not found"});return;}
         if(authPath){
-          if(method!=="GET"){sendJson(response,405,{error:"Method not allowed"});return;}
-          const cookie=url.pathname==="/signin-with-chatgpt"?await sessions.login():await sessions.logout(request.headers.cookie??"");
+          let cookie;
+          if(url.pathname==="/signout-with-chatgpt"&&method==="GET")cookie=await sessions.logout(request.headers.cookie??"");
+          else if(url.pathname==="/signin-with-chatgpt"&&(method==="GET"||method==="POST")){
+            let status=200;
+            if(method==="POST"){
+              if(request.headers.origin!==origin){sendJson(response,403,{error:"Sign in from the local application."});return;}
+              if(request.headers["content-type"]?.split(";")[0].trim()!=="application/x-www-form-urlencoded"){sendJson(response,415,{error:"Submit the owner sign-in form."});return;}
+              const values=new URLSearchParams((await incomingBody(request,4096)).toString("utf8"));
+              status=await authenticate(values.get("email"),values.get("password"));
+              if(status===200)cookie=await sessions.login();
+            }
+            if(!cookie){
+              response.writeHead(status,{...SECURITY,"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":signInPolicy,...(status===429?{"Retry-After":"300"}:{})});
+              response.end(signInForm(status));return;
+            }
+          }else{sendJson(response,405,{error:"Method not allowed"});return;}
           response.writeHead(303,{...SECURITY,"Set-Cookie":cookie,Location:safeReturn(url.searchParams.get("return_to"))});response.end();return;
         }
         if(url.pathname==="/callback"){sendJson(response,404,{error:"Hosted authentication callbacks are unavailable offline."});return;}
         const headers=cleanHeaders(request.headers);headers.set("x-ecocircuit-internal",internalSecret);
-        if(sessions.authenticated(request.headers.cookie??"")){headers.set("oai-authenticated-user-id",LOCAL_USER.id);headers.set("oai-authenticated-user-email",LOCAL_USER.email);headers.set("oai-authenticated-user-full-name",encodeURIComponent(LOCAL_USER.name));headers.set("oai-authenticated-user-full-name-encoding","percent-encoded-utf-8");}
+        if(sessions.authenticated(request.headers.cookie??"")){headers.set("oai-authenticated-user-id",OWNER_ID);headers.set("oai-authenticated-user-email",owner.email);headers.set("oai-authenticated-user-full-name","Installation owner");}
         const body=mutable?await incomingBody(request):undefined;
         let result=await miniflare.dispatchFetch(url.href,{method,headers,body,redirect:"manual"});
         if(url.pathname==="/api/me"&&method==="GET"&&result.ok){const payload=await result.json();if(payload?.data&&typeof payload.data==="object"){payload.data.runtime={mode:"portable",dataset,version:VERSION};const nextHeaders=new Headers(result.headers);nextHeaders.delete("Content-Length");nextHeaders.delete("Content-Encoding");result=Response.json(payload,{status:result.status,headers:nextHeaders});}}
