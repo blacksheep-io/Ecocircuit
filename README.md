@@ -18,7 +18,9 @@ Declared device weights are estimates; processing weights come from operator rec
 
 ## Hosted application
 
-[Open EcoCircuit](https://ecocircuit-blacksheep-io.srabonisheikh578.chatgpt.site). The private deployment requires ChatGPT sign-in and approved access. See the [hosting notes](docs/HOSTING.md) for production storage, verification and future publication.
+The public application is live. The configured owner signs in with a password. Other participants can join as members and apply for facility review. [Open EcoCircuit](https://ecocircuit-amber.vercel.app/) · [Join the network](https://ecocircuit-amber.vercel.app/join-network)
+
+[Open the private Sites edition](https://ecocircuit-blacksheep-io.srabonisheikh578.chatgpt.site). The private deployment requires ChatGPT sign-in and approved access. See the [hosting notes](docs/HOSTING.md) for production storage, verification and future publication.
 
 The Vercel edition uses password sign-in for one configured owner. Other people can create a member account through **Join the network** and submit their facility for review. Its Worker supports private D1 image storage or a private R2 bucket. [Vercel deployment guide](docs/VERCEL.md) · [Traceability and owner access](docs/ECOCIRCUIT_2_HANDOVER.md)
 
